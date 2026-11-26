@@ -1,0 +1,445 @@
+' ════════════════════════════════════════════════════════════════════
+' ARTIFACT CREATION AND UPDATE — ACTIVITY DIAGRAMS
+' Document ID : ALS-RP1-11002-SDD
+' Version     : 1.0.0
+' Status      : Draft
+' Date        : 2026-04-14
+'
+' COMPONENT SCOPE
+'   This document covers the Behavioral Design (Activity Diagrams) for the
+'   Artifact Creation and Update component, corresponding to Phases 1, 2, and
+'   2b of the Artifact workflow. The component begins at Release Package
+'   selection and ends when the Artifact transitions to In Review state (T-02).
+'
+' DIAGRAM INDEX
+'   [1] Overview   — Phases 1, 2, 2b orchestration and lifecycle state boundaries.
+'   [2] Phase 1    — Workflow Triggering (Initiator): RP selection, sensitivity
+'                    cascade, Owner assignment, execution record creation.
+'   [3] Phase 2    — Artifact Creation (AI Teammate): workflow execution, Draft
+'                    state creation, release_package_id embedding.
+'   [4] Phase 2b   — AI Polish Cycle and Review Setup (AI Teammate + Owner):
+'                    iterative quality improvement cycles, Allowed Users set for
+'                    Restricted Artifacts, Reviewer assignment, approval policy
+'                    configuration, and submission for human review (T-02).
+'
+' CROSS-CUTTING REFERENCES
+'   Artifact requirements      : ALS-RP1-11001-REQ (scoped), ALS-RP1-00015-REQ §3–§8
+'   Actor requirements         : ALS-RP1-00016-REQ
+'   Access control             : ALS-RP1-00019-REQ
+'   State machine              : ALS-RP1-11003-SDD (T-01, T-02, APC-01–APC-05)
+'   Decision tables            : ALS-RP1-11004-SDD (DT-01, DT-02, sensitivity cascade)
+'   Operation contracts        : ALS-RP1-11005-SDD (OP-01–OP-11)
+'   API specification          : ALS-RP1-11006-APIDOC
+'   Full artifact workflow     : ALS-RP1-10002-SDD (all 7 phases)
+' ════════════════════════════════════════════════════════════════════
+
+
+' ────────────────────────────────────────────────────────────────────
+' [1] OVERVIEW
+'
+' Entry: Initiator authenticated; Release Package exists in Draft or In Progress.
+' Exit:  Artifact in In Review state (T-02 fired). Phases 3–5 handled separately.
+' ────────────────────────────────────────────────────────────────────
+
+@startuml "Artifact Creation and Update — [1] Overview"
+
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityBorderColor      #4A6FA5
+skinparam ActivityFontSize         13
+skinparam ArrowColor               #4A6FA5
+skinparam ArrowFontSize            11
+skinparam NoteBackgroundColor      #FFFDE7
+skinparam NoteBorderColor          #E6AC00
+skinparam NoteFontSize             11
+skinparam swimlaneBorderColor      #4A6FA5
+skinparam swimlaneBorderThickness  2
+skinparam SwimlaneTitleFontStyle   bold
+skinparam SwimlaneTitleFontSize    14
+
+title Artifact Creation and Update — Overview
+
+|#DCE8F7|Initiator|
+start
+:Phase 1 — Workflow Triggering;
+note right
+  **Detail:** diagram [2]
+  ....
+  Outputs: release_package_id, sensitivity_classification,
+  and owner_id assigned per Artifact.
+  release_package_execution created.
+end note
+
+|#F5E6CC|AI Teammate|
+:Phase 2 — Artifact Creation;
+note right
+  **Detail:** diagram [3]
+  ....
+  Artifact → **Draft** state (T-01).
+  release_package_id embedded (NOT NULL).
+  ai_teammate_id recorded.
+end note
+
+|#D9EDD9|Owner|
+:Phase 2b — AI Polish Cycle\nand Review Setup;
+note right
+  **Detail:** diagram [4]
+  ....
+  ≥ 1 AI Polish Cycle completed.
+  Allowed Users set (Restricted only).
+  Reviewers and approval policy configured.
+  Artifact → **In Review** state (T-02).
+end note
+
+note right
+  **Component boundary.**
+  Phases 3–5 (human review, consistency
+  check, approval) are handled by the
+  Artifact Review and Approval component.
+  See ALS-RP1-10002-SDD diagrams [5]–[7].
+end note
+stop
+
+@enduml
+
+
+' ────────────────────────────────────────────────────────────────────
+' [2] PHASE 1 — WORKFLOW TRIGGERING
+'
+' Artifact State on Entry : n/a (Artifact does not yet exist)
+' Preconditions:
+'   - Initiator is authenticated (User or Department Lead).
+'   - A Release Package in Draft or In Progress status is selected (mandatory).
+'   - At least one active blueprint_step is available for the chosen RP.
+'   - For each Artifact: at least one eligible Owner candidate exists (DT-01).
+' Postconditions:
+'   - release_package_id assigned to the execution context.
+'   - sensitivity_classification resolved per Artifact (4-level cascade, DT-Sens).
+'   - owner_id assigned per Artifact (DT-01 validated).
+'   - release_package_execution created (status=Running).
+'   - RP transitions Draft → In Progress if needed (RP-02).
+'   - Artifact generation handed off to Phase 2.
+' ────────────────────────────────────────────────────────────────────
+
+@startuml "Artifact Creation and Update — [2] Phase 1: Workflow Triggering"
+
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityBorderColor      #4A6FA5
+skinparam ActivityFontSize         13
+skinparam ArrowColor               #4A6FA5
+skinparam ArrowFontSize            11
+skinparam NoteBackgroundColor      #FFFDE7
+skinparam NoteBorderColor          #E6AC00
+skinparam NoteFontSize             11
+skinparam swimlaneBorderColor      #4A6FA5
+skinparam swimlaneBorderThickness  2
+skinparam SwimlaneTitleFontStyle   bold
+skinparam SwimlaneTitleFontSize    14
+
+title Artifact Creation and Update — Phase 1: Workflow Triggering
+
+|#DCE8F7|Initiator|
+start
+:Select Release Package;
+note right
+  Initiator selects a Release Package in
+  Draft or In Progress status. RP membership
+  is mandatory for every Artifact (INV-C5,
+  REQ-ART-007). If RP is in Draft, it will
+  automatically transition to In Progress
+  (RP-02) when the first execution starts.
+  ....
+  OP-01 · REQ-ART-007 · REQ-ACT-012
+  ALS-RP1-11001-REQ §3.1
+end note
+:Configure artifact workflow parameters\nand provide per-Artifact config;
+note right
+  Configures the chosen blueprint_step for
+  the selected Release Package. Each Artifact
+  config specifies:
+  - artifact_template_id
+  - optional sensitivity_classification
+  - owner_user_ids (≥ 1)
+  ....
+  OP-01 · ALS-RP1-11005-SDD
+end note
+:Resolve Sensitivity Classification\nfor each Artifact (4-level cascade);
+note right
+  Priority (first match wins):
+  1. Explicit value in artifact config.
+  2. blueprint_step.default_sensitivity_classification.
+  3. artifact_template.default_sensitivity_classification.
+  4. Platform default: Internal.
+  ....
+  Resolved value determines access scope
+  and Owner/Reviewer eligibility (DT-01).
+  ....
+  OP-02 · REQ-ART-016 · REQ-SENS-004
+  ALS-RP1-11004-SDD DT-Sens
+end note
+:Validate Owner eligibility\nper Artifact (DT-01);
+note right
+  Each designated Owner must pass DT-01
+  eligibility for the resolved
+  sensitivity_classification.
+  ....
+  OP-03 · REQ-PERS-003
+  ALS-RP1-11004-SDD DT-01
+end note
+:Create release_package_execution;
+note right
+  Execution record created with
+  status = Running. If RP.status = Draft
+  → RP transitions to In Progress (RP-02).
+  Artifact generation begins in Phase 2.
+  ....
+  OP-01 · ALS-RP1-11005-SDD
+end note
+stop
+
+@enduml
+
+
+' ────────────────────────────────────────────────────────────────────
+' [3] PHASE 2 — ARTIFACT CREATION
+'
+' Artifact State on Entry : n/a (Artifact does not yet exist)
+' Preconditions:
+'   - release_package_id, sensitivity_classification, and owner_id set (Phase 1).
+'   - release_package_execution in Running status.
+'   - Workflow definition (blueprint_step) provides step sequencing and AI Teammate.
+' Postconditions:
+'   - Artifact created in Draft state (T-01) with AI-generated content.
+'   - release_package_id embedded on Artifact row (NOT NULL, INV-C5).
+'   - artifact_version (version_number=1, is_current=true) created.
+'   - ai_teammate_id recorded on Artifact row.
+'   - blueprint_step_execution record created.
+'   - Artifact handed off to Owner for Phase 2b.
+' ────────────────────────────────────────────────────────────────────
+
+@startuml "Artifact Creation and Update — [3] Phase 2: Artifact Creation"
+
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityBorderColor      #4A6FA5
+skinparam ActivityFontSize         13
+skinparam ArrowColor               #4A6FA5
+skinparam ArrowFontSize            11
+skinparam NoteBackgroundColor      #FFFDE7
+skinparam NoteBorderColor          #E6AC00
+skinparam NoteFontSize             11
+skinparam swimlaneBorderColor      #4A6FA5
+skinparam swimlaneBorderThickness  2
+skinparam SwimlaneTitleFontStyle   bold
+skinparam SwimlaneTitleFontSize    14
+
+title Artifact Creation and Update — Phase 2: Artifact Creation
+
+|#F5E6CC|AI Teammate|
+start
+:Workflow executes;
+note right
+  Platform orchestrates blueprint_step
+  sequencing. AI Teammate generates Artifact
+  content under human delegation (Initiator
+  authorization). Artifact created in
+  **Draft** state with release_package_id
+  embedded (NOT NULL, INV-C5).
+  ....
+  All AI content generation actions are
+  traceable to the authorising Initiator.
+  artifact_version (version_number=1,
+  is_current=true) and artifact_owner
+  records created atomically.
+  blueprint_step_execution record created
+  per completed step.
+  ....
+  OP-04 · FSM T-01
+  REQ-ACT-003 · REQ-ART-001 · REQ-ART-007
+  ALS-RP1-11003-SDD §2
+end note
+stop
+
+@enduml
+
+
+' ────────────────────────────────────────────────────────────────────
+' [4] PHASE 2b — AI POLISH CYCLE AND REVIEW SETUP
+'
+' Artifact State on Entry : Draft
+' Preconditions:
+'   - Artifact exists in Draft state with AI-generated content (Phase 2).
+'   - Owner identity confirmed; sensitivity_classification known.
+' Postconditions:
+'   - Artifact content polished through ≥ 1 completed AI Polish Cycle.
+'   - Allowed Users defined (Restricted Artifacts only).
+'   - Reviewers staged (artifact_staged_reviewer populated).
+'   - Approval policy staged (artifact.staged_approval_policy set).
+'   - Artifact transitions to In Review state (T-02).
+' ────────────────────────────────────────────────────────────────────
+
+@startuml "Artifact Creation and Update — [4] Phase 2b: AI Polish Cycle and Review Setup"
+
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityBorderColor      #4A6FA5
+skinparam ActivityFontSize         13
+skinparam ArrowColor               #4A6FA5
+skinparam ArrowFontSize            11
+skinparam NoteBackgroundColor      #FFFDE7
+skinparam NoteBorderColor          #E6AC00
+skinparam NoteFontSize             11
+skinparam swimlaneBorderColor      #4A6FA5
+skinparam swimlaneBorderThickness  2
+skinparam SwimlaneTitleFontStyle   bold
+skinparam SwimlaneTitleFontSize    14
+
+title Artifact Creation and Update — Phase 2b: AI Polish Cycle and Review Setup
+
+|#D9EDD9|Owner|
+start
+:Receive Draft Artifact;
+note right
+  Artifact is in **Draft** state.
+  Owner initiates the first AI Polish Cycle.
+  ....
+  REQ-POL-001 · ALS-RP1-11001-REQ §7
+end note
+
+|#F5E6CC|AI Teammate|
+repeat
+  :Initiate AI Polish Cycle\n(APC-01 — status = Active);
+  note right
+    System creates ai_polish_cycle record
+    (status='Active'). Only one cycle may
+    be Active at a time (INV-C3).
+    ....
+    OP-05 partial · FSM APC-01
+  end note
+  :Evaluate Artifact content;
+  :Record Comments on AI Review Sheet\n(quality, completeness, correctness);
+  :Submit AI Review Sheet\n(APC-02 — status = Awaiting Owner Review);
+  note right
+    AI Teammate performs an internal
+    quality pass. AI Review Sheet
+    submitted; Comments become immutable.
+    ai_polish_cycle transitions to
+    'Awaiting Owner Review'.
+    ....
+    OP-05 · FSM APC-02
+    REQ-POL-002 · ALS-RP1-11001-REQ §7
+  end note
+
+  |#D9EDD9|Owner|
+  repeat
+    :Review next AI Comment;
+    if (Accept Comment?) then (yes)
+      :Record **Accepted** AI Comment\n(AC-02);
+    else (no)
+      :Record **Rejected** AI Comment\n(AC-03);
+    endif
+  repeat while (Undecided AI Comments remain?) is (yes)
+  ->no;
+
+  if (Accepted Comments exist?) then (yes)
+    |#F5E6CC|AI Teammate|
+    :Revise Artifact incorporating\nAccepted Comments;
+    note right
+      Produces artifact_version (N+1),
+      is_current=true. Only Accepted
+      Comments applied; Rejected discarded.
+      Previous version: is_current=false.
+      ....
+      OP-07 · REQ-POL-004
+      ALS-RP1-11001-REQ §7
+    end note
+    |#D9EDD9|Owner|
+  endif
+
+  if (Proceed to human review?) then (yes)
+    :Complete AI Polish Cycle\n(APC-04 — status = Completed);
+    note right
+      Owner decides to proceed. Cycle
+      transitions to 'Completed'.
+      ....
+      OP-05 partial · FSM APC-04
+    end note
+  else (no — request another cycle)
+    :Complete current cycle\n(APC-05 — status = Completed);
+    note right
+      Current cycle transitions to
+      'Completed'; new cycle initiated
+      via APC-01.
+      ....
+      FSM APC-05
+    end note
+  endif
+repeat while (Owner requests\nanother AI Polish Cycle?) is (yes)
+->no;
+
+if (Restricted Artifact?) then (yes)
+  :Set Allowed Users\nfor this Artifact;
+  note right
+    Defines the explicit set of users
+    permitted to access this Restricted
+    Artifact. Owner must also hold the
+    Department Lead designation.
+    ....
+    OP-08 · REQ-GRANT-001
+    ALS-RP1-11001-REQ §8.1
+    ALS-RP1-00019-REQ §6
+  end note
+endif
+
+:Assign Reviewer(s);
+note right
+  At least one Reviewer required (INV-C6).
+  Owner may not be listed as Reviewer.
+  AI Teammates may not be Reviewers.
+  Cross-departmental Reviewers permitted.
+  ....
+  **Restricted Artifacts:** all assigned
+  Reviewers must be present in the
+  Artifact's Allowed Users list.
+  ....
+  Reviewers staged in
+  artifact_staged_reviewer; committed
+  atomically when T-02 fires.
+  ....
+  OP-09 · REQ-REV-004 · REQ-REV-005
+  ALS-RP1-11004-SDD DT-02
+end note
+
+:Configure Approval Aggregation Policy\n(Unanimous | Majority);
+note right
+  Default: Unanimous.
+  Stored as artifact.staged_approval_policy;
+  committed to review.approval_policy
+  when T-02 fires.
+  ....
+  OP-10 · REQ-REV-020 · REQ-REV-021
+end note
+
+:Submit Artifact for Review\n(T-02 — Artifact → In Review);
+note right
+  Guards checked (INV-C8, INV-C9):
+  - ≥ 1 completed ai_polish_cycle
+  - ≥ 1 staged reviewer
+  - staged_approval_policy set
+  - Owner eligible for sensitivity_classification
+  ....
+  On success:
+  artifact.lifecycle_state = 'In Review'
+  artifact.submitted_for_review_date = now()
+  review created (status='Open')
+  artifact_reviewer committed
+  review_sheet created per Reviewer
+  ....
+  Kafka: artifact.submitted_for_review
+  ....
+  **Component boundary: Phases 3–5 begin.**
+  ....
+  OP-11 · FSM T-02
+  REQ-TRN-006 · REQ-REV-001
+  ALS-RP1-11003-SDD §3
+end note
+stop
+
+@enduml

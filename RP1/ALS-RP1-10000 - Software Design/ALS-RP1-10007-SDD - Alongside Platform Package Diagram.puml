@@ -1,0 +1,360 @@
+@startuml Alongside Platform Package Diagram
+title Alongside Platform — Service Package Diagram
+
+' ════════════════════════════════════════════════════════════════════
+' ALS-RP1-10007-SDD — Alongside Platform Package Diagram
+' Version  : 1.1.2
+' Date     : 2026-04-12
+' Author   : Alongside AI Architect
+'
+' PURPOSE
+'   Structural overview of the Alongside platform decomposed into its
+'   9 microservices, shared infrastructure, and external integrations.
+'   Arrows show significant runtime dependencies; the Outbox/CDC relay
+'   pattern is shown as a dedicated async bus rather than per-service
+'   arrows to preserve readability.
+'
+' LAYER KEY
+'   ┌─────────────────┐  Infra Source  — no upstream service dependencies
+'   │                 │  Core Domain   — primary business value
+'   │                 │  Supporting    — commerce / billing / discovery
+'   └─────────────────┘  Infra Sink    — pure consumer; no downstream deps
+'
+' ARROW KEY
+'   ──►  Synchronous call (REST / mTLS)
+'   ···► Asynchronous event (Kafka / Outbox CDC)
+'   ──   Infrastructure binding (DB, cache, search)
+'
+' REF: CLAUDE.md §Architecture Overview
+'      ALS-RP1-00002-PCD v1.7.0 §Section 7
+' ════════════════════════════════════════════════════════════════════
+
+' ───────────────────────────────────────────────────────────────────
+' GLOBAL SKIN
+' ───────────────────────────────────────────────────────────────────
+
+skinparam defaultFontName  "DejaVu Sans"
+skinparam defaultFontSize  12
+skinparam padding          8
+skinparam nodesep          35
+skinparam ranksep          55
+
+skinparam packageStyle     rectangle
+skinparam PackageFontStyle bold
+skinparam PackageFontSize  13
+
+skinparam ComponentBackgroundColor #FFFFFF
+skinparam ComponentBorderColor     #888888
+skinparam ComponentFontSize        11
+
+skinparam ArrowColor       #444444
+skinparam ArrowThickness   1.5
+skinparam ArrowFontSize    10
+skinparam ArrowFontColor   #333333
+
+skinparam NoteBackgroundColor #FFFDE7
+skinparam NoteBorderColor     #E6AC00
+skinparam NoteFontSize        10
+
+' ───────────────────────────────────────────────────────────────────
+' COLOUR LEGEND (via skinparam overrides per package stereotype)
+'   <<source>>     #D6EAF8 / border #1A5276   — Infra Source
+'   <<core>>       #D5F5E3 / border #1E8449   — Core Domain
+'   <<supporting>> #FDEBD0 / border #7E5109   — Supporting
+'   <<sink>>       #FADBD8 / border #922B21   — Infra Sink
+'   <<infra>>      #F0F3F4 / border #717D7E   — Shared Infrastructure
+'   <<external>>   #F8F9FA / border #AAB7B8   — External Integrations
+' ───────────────────────────────────────────────────────────────────
+
+skinparam package {
+  BackgroundColor<<source>>     #D6EAF8
+  BorderColor<<source>>         #1A5276
+  FontColor<<source>>           #1A5276
+
+  BackgroundColor<<core>>       #D5F5E3
+  BorderColor<<core>>           #1E8449
+  FontColor<<core>>             #1E8449
+
+  BackgroundColor<<supporting>> #FDEBD0
+  BorderColor<<supporting>>     #7E5109
+  FontColor<<supporting>>       #7E5109
+
+  BackgroundColor<<sink>>       #FADBD8
+  BorderColor<<sink>>           #922B21
+  FontColor<<sink>>             #922B21
+
+  BackgroundColor<<infra>>      #F0F3F4
+  BorderColor<<infra>>          #717D7E
+  FontColor<<infra>>            #555555
+
+  BackgroundColor<<external>>   #F8F9FA
+  BorderColor<<external>>       #AAB7B8
+  FontColor<<external>>         #555555
+
+  BackgroundColor<<bus>>        #EBF5FB
+  BorderColor<<bus>>            #1A5276
+  FontColor<<bus>>              #1A5276
+}
+
+
+' ═══════════════════════════════════════════════════════════════════
+' EXTERNAL ENTRY POINT
+' ═══════════════════════════════════════════════════════════════════
+
+package "nginx  ·  Reverse Proxy / TLS 1.3 Termination / Rate Limiting" <<infra>> as NGINX {
+}
+
+
+' ═══════════════════════════════════════════════════════════════════
+' LAYER 1 — INFRASTRUCTURE SOURCES
+' (no upstream service dependencies; all other services depend on these)
+' ═══════════════════════════════════════════════════════════════════
+
+package "«Infra Source»" <<source>> as L1_LABEL {
+
+  package "SVC-1 · Identity & Auth" <<source>> as IAM {
+    [JWT Issuance & Validation]
+    [MFA · RBAC Enforcement]
+    [JWKS Endpoint  (15 min TTL cache)]
+    [Google OAuth · Apple Sign-In · SAML / OIDC]
+  }
+
+  package "SVC-2 · Tenant & Department" <<source>> as TNT {
+    [Tenant Lifecycle & Provisioning]
+    [Department Hierarchy]
+    [User Onboarding (invitation-only)]
+    [Daily Isolation Scans]
+  }
+
+}
+
+note as N_L1
+  All services validate JWTs via a **local JWKS cache** (IAM, 15-min TTL).
+  All services resolve tenant / department context from the token (TNT).
+  Neither IAM nor TNT depend on any other Alongside service.
+end note
+L1_LABEL .. N_L1
+
+
+' ═══════════════════════════════════════════════════════════════════
+' LAYER 2 — CORE DOMAIN
+' ═══════════════════════════════════════════════════════════════════
+
+package "«Core Domain»" <<core>> as L2_LABEL {
+
+  package "SVC-3 · AI Teammate" <<core>> as AIT {
+    [AI Role Catalog]
+    [Teammate Instantiation\n(Junior / Intermediate / Senior / Custom)]
+    [LLM Execution Engine\n(circuit breaker: Anthropic → Abacus AI)]
+    [AI-Prompt Wizard]
+    [MCP Universal Tool Adapter]
+  }
+
+  package "SVC-4 · Release Package Orchestration" <<core>> as WFO {
+    [Release Package Execution Engine]
+    [Artifact Workflow Executor]
+    [Trigger Scheduler  (on-demand · scheduled)]
+    [Step Sequencing · Retry Logic\n(level-based: 2 / 3 / 5 / configurable)]
+    [RP Lifecycle Manager\n(Draft → In Progress → Complete → Archived)]
+  }
+
+  package "SVC-5 · Artifact & Review" <<core>> as ART {
+    [Artifact FSM\n(Draft → In Review → Consistency Review → Approved → Archived)]
+    [Artifact Review Wizard\n(multi-reviewer aggregation · disposition: Approved / Need Re-Review / Reject)]
+    [Consistency Review Engine\n(cross-artifact coherence analysis; INV-13 / INV-14 / INV-15)]
+    [Release Package Manager\n(coherency scope for all artifacts)]
+    [Version History · Review Packages]
+  }
+
+  package "SVC-6 · RAG & Knowledge" <<core>> as RAG {
+    [Artifact Indexing  (on Approved transition)]
+    [Semantic Search & RAG Query Execution]
+    [Tenant-Scoped Vector Partition  (pgvector)]
+    [Privacy-Filtered Query Results]
+  }
+
+}
+
+
+' ═══════════════════════════════════════════════════════════════════
+' LAYER 3 — SUPPORTING
+' ═══════════════════════════════════════════════════════════════════
+
+package "«Supporting»" <<supporting>> as L3_LABEL {
+
+  package "SVC-7 · Marketplace" <<supporting>> as MKT {
+    [Release Package Process Blueprint Catalog]
+    [Browse · Search · Purchase Flow]
+    [Provisioning Trigger]
+    [Ratings · Usage Analytics]
+    [rp_blueprint_access RBAC\n(per-Department-Lead; Administrator-granted)]
+  }
+
+  package "SVC-8 · Billing & Usage" <<supporting>> as BIL {
+    [Usage Metering  ($0.10 / execution)]
+    [Credit Ledger  (ACID; $50 / month included)]
+    [Invoice Generation  (itemized)]
+    [Budget Alerts & Spending Caps]
+    [Stripe Integration  (idempotency keys)]
+  }
+
+}
+
+
+' ═══════════════════════════════════════════════════════════════════
+' LAYER 4 — INFRASTRUCTURE SINK
+' (pure consumer via Outbox/CDC; no downstream service dependencies)
+' ═══════════════════════════════════════════════════════════════════
+
+package "«Infra Sink»" <<sink>> as L4_LABEL {
+
+  package "SVC-9 · Audit & Compliance" <<sink>> as AUD {
+    [Immutable Hash-Chained Audit Log]
+    [7-Year Retention]
+    [Compliance Reports  (SOC 2 / HIPAA / ISO 27001)]
+    [Tamper Detection]
+  }
+
+}
+
+
+' ═══════════════════════════════════════════════════════════════════
+' ASYNC EVENT BUS  (Outbox + CDC)
+' ═══════════════════════════════════════════════════════════════════
+
+package "Kafka  ·  Domain Event Bus  —  Confluent 7.5  ·  Outbox CDC via Debezium" <<bus>> as KAFKA {
+  [Outbox Relay Topics  (per service)]
+  [Domain Event Topics\n(artifact.*, rp.workflow.*, billing.*)]
+}
+
+note as N_KAFKA
+  Every service co-commits audit entries to a
+  **local outbox table** in the same DB transaction.
+  Debezium (CDC) relays entries to Kafka → SVC-9.
+  SVC-9 has **no synchronous callers** — pure consumer.
+end note
+KAFKA .. N_KAFKA
+
+
+' ═══════════════════════════════════════════════════════════════════
+' SHARED INFRASTRUCTURE
+' ═══════════════════════════════════════════════════════════════════
+
+package "Shared Infrastructure" <<infra>> as INFRA {
+
+  package "PostgreSQL 16 + pgvector" <<infra>> as PG {
+    [Primary Transactional Store\n(system of record)]
+    [Vector Store  (SVC-6 RAG, pgvector)]
+    [Outbox Tables  (co-committed per service)]
+  }
+
+  package "Valkey 7.2  ·  Cache" <<infra>> as CACHE {
+    [JWKS Cache  (IAM; 15 min TTL)]
+    [Session Store]
+    [Distributed Counters\n(concurrency limits; TTL-based, no DB row locks)]
+  }
+
+  package "OpenSearch 2.11  ·  Audit Store" <<infra>> as ES {
+    [Append-Only Daily Audit Indices\n(rebuilt from Outbox if needed)]
+    [Log Aggregation  (Fluent Bit)]
+  }
+
+  package "Keycloak 26.0  ·  OIDC Provider" <<infra>> as KC {
+    [Token Issuance · User Federation]
+    [Google OAuth · Apple · SAML / OIDC]
+  }
+
+}
+
+
+' ═══════════════════════════════════════════════════════════════════
+' EXTERNAL INTEGRATIONS
+' ═══════════════════════════════════════════════════════════════════
+
+package "External Integrations" <<external>> as EXT {
+
+  package "Anthropic API  —  Primary LLM" as ANT {
+  }
+
+  package "Abacus AI  —  Fallback / Fine-tuned Models" as ABA {
+  }
+
+  package "Stripe  —  Payment Processing" as STR {
+  }
+
+  package "MCP Servers  —  Tool Integrations per AI Teammate" as MCP {
+  }
+
+}
+
+
+' ═══════════════════════════════════════════════════════════════════
+' DEPENDENCY ARROWS
+' ═══════════════════════════════════════════════════════════════════
+
+' ── Entry point ─────────────────────────────────────────────────
+NGINX -down-> IAM
+NGINX -down-> TNT
+NGINX -down-> AIT
+NGINX -down-> WFO
+NGINX -down-> ART
+NGINX -down-> RAG
+NGINX -down-> MKT
+NGINX -down-> BIL
+
+' ── Synchronous service-to-service call chain ────────────────────
+
+' Release Package Orchestration drives AI Teammate execution
+WFO -right-> AIT : invoke AI Teammate\nexecution step
+
+' Release Package Orchestration creates & transitions artifacts
+WFO -down-> ART : create artifact;\ntrigger state transitions\n(OP-01 → OP-20/21)
+
+' Artifact approval drives RAG indexing
+ART -right-> RAG : index Approved artifact\n(T-15 / T-16 / T-17)
+
+' Marketplace provisions AI Teammates and RP Process Blueprints
+MKT -up-> AIT   : provision AI Teammate\nfrom Role blueprint
+MKT -left-> WFO : provision RP Process Blueprint;\nregister artifact workflows
+
+' Billing consumes workflow execution events from Kafka
+BIL <.left. KAFKA : execution events\n(usage metering)
+
+' ── LLM circuit breaker ─────────────────────────────────────────
+AIT -right-> ANT : LLM inference\n(primary)
+AIT ..> ABA      : LLM fallback\n(half-open → open → recovery)
+
+' ── MCP tool invocation ─────────────────────────────────────────
+AIT -down-> MCP : tool invocation\n(per-teammate MCP server URLs)
+
+' ── Payment processing ──────────────────────────────────────────
+BIL -right-> STR : charge / invoice\n(Stripe idempotency keys)
+
+' ── Outbox CDC → Kafka → Audit (async) ─────────────────────────
+IAM ..> KAFKA : outbox events
+TNT ..> KAFKA : outbox events
+AIT ..> KAFKA : outbox events
+WFO ..> KAFKA : outbox events
+ART ..> KAFKA : outbox events
+RAG ..> KAFKA : outbox events
+MKT ..> KAFKA : outbox events
+BIL ..> KAFKA : outbox events
+KAFKA ..> AUD  : CDC relay\n(Debezium; append-only)
+
+' ── Infrastructure bindings ─────────────────────────────────────
+IAM    -- KC
+IAM    -- PG
+IAM    -- CACHE
+TNT    -- PG
+AIT    -- PG
+AIT    -- CACHE
+WFO    -- PG
+ART    -- PG
+ART    -- CACHE
+RAG    -- PG
+MKT    -- PG
+BIL    -- PG
+AUD    -- ES
+
+
+@enduml

@@ -1,0 +1,67 @@
+openapi: 3.1.0
+info:
+  title: Audit & Compliance Service
+  description: |
+    Immutable hash-chained audit log, 7-year retention,
+    compliance reports, and tamper detection.
+  version: 0.1.0-draft
+  contact:
+    name: Alongside Engineering
+
+servers:
+  - url: https://localhost/api/v1
+    description: Docker Compose (dev)
+
+tags:
+  - name: Audit Log
+    description: Immutable audit event retrieval
+  - name: Compliance
+    description: Compliance reports and tamper detection
+
+paths:
+  /audit/events:
+    get:
+      summary: Query audit events
+      description: Not yet implemented.
+      operationId: queryAuditEvents
+      tags: [Audit Log]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /audit/events/{eventId}:
+    get:
+      summary: Get audit event
+      description: Not yet implemented.
+      operationId: getAuditEvent
+      tags: [Audit Log]
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /audit/integrity/verify:
+    post:
+      summary: Verify audit log integrity
+      description: Not yet implemented. Verifies hash chain integrity across the audit log.
+      operationId: verifyIntegrity
+      tags: [Compliance]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /audit/reports:
+    post:
+      summary: Generate compliance report
+      description: Not yet implemented.
+      operationId: generateReport
+      tags: [Compliance]
+      responses:
+        '501':
+          description: Not yet implemented

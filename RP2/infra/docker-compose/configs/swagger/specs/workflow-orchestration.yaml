@@ -1,0 +1,84 @@
+openapi: 3.1.0
+info:
+  title: Workflow Orchestration Service
+  description: |
+    DAG-based Department Workflow and Project Workflow design, lifecycle management,
+    and sequential/parallel/conditional execution engine.
+  version: 0.1.0-draft
+  contact:
+    name: Alongside Engineering
+
+servers:
+  - url: https://localhost/api/v1
+    description: Docker Compose (dev)
+
+tags:
+  - name: Department Workflows
+    description: Single-department, AI-step-based workflows
+  - name: Project Workflows
+    description: Cross-department workflows composed of Department Workflows
+  - name: Executions
+    description: Workflow execution lifecycle
+
+paths:
+  /workflows/department:
+    get:
+      summary: List Department Workflows
+      description: Not yet implemented.
+      operationId: listDepartmentWorkflows
+      tags: [Department Workflows]
+      responses:
+        '501':
+          description: Not yet implemented
+    post:
+      summary: Create Department Workflow
+      description: Not yet implemented.
+      operationId: createDepartmentWorkflow
+      tags: [Department Workflows]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /workflows/project:
+    get:
+      summary: List Project Workflows
+      description: Not yet implemented.
+      operationId: listProjectWorkflows
+      tags: [Project Workflows]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /workflows/{workflowId}/executions:
+    post:
+      summary: Start workflow execution
+      description: Not yet implemented.
+      operationId: startExecution
+      tags: [Executions]
+      parameters:
+        - name: workflowId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /workflows/executions/{executionId}:
+    get:
+      summary: Get execution status
+      description: Not yet implemented.
+      operationId: getExecution
+      tags: [Executions]
+      parameters:
+        - name: executionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented

@@ -1,0 +1,16 @@
+# Secret environment file
+.env
+
+# Persistent volume data (mounted into containers)
+data/postgres/pgdata/
+data/opensearch/
+data/kafka/
+data/zookeeper/
+data/valkey/
+data/grafana/
+
+# Backup archives
+backups/
+
+# TLS certificates (generate locally with scripts/generate-certs.sh)
+configs/certs/

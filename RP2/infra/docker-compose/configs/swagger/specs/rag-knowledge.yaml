@@ -1,0 +1,67 @@
+openapi: 3.1.0
+info:
+  title: RAG & Knowledge Service
+  description: |
+    Artifact indexing, semantic search, RAG query execution,
+    and tenant-scoped vector partition management.
+  version: 0.1.0-draft
+  contact:
+    name: Alongside Engineering
+
+servers:
+  - url: https://localhost/api/v1
+    description: Docker Compose (dev)
+
+tags:
+  - name: Index
+    description: Artifact indexing operations
+  - name: Search
+    description: Semantic and RAG search
+
+paths:
+  /rag/index:
+    post:
+      summary: Index an approved artifact
+      description: Not yet implemented.
+      operationId: indexArtifact
+      tags: [Index]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /rag/index/{artifactId}:
+    delete:
+      summary: Remove artifact from index
+      description: Not yet implemented.
+      operationId: removeFromIndex
+      tags: [Index]
+      parameters:
+        - name: artifactId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /rag/search:
+    post:
+      summary: Execute RAG query
+      description: Not yet implemented.
+      operationId: ragSearch
+      tags: [Search]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /rag/search/semantic:
+    post:
+      summary: Semantic similarity search
+      description: Not yet implemented.
+      operationId: semanticSearch
+      tags: [Search]
+      responses:
+        '501':
+          description: Not yet implemented

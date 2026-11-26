@@ -1,0 +1,79 @@
+openapi: 3.1.0
+info:
+  title: Billing & Usage Service
+  description: |
+    Usage metering, credit calculation, invoice generation,
+    budget alerts, and Stripe payment processing.
+  version: 0.1.0-draft
+  contact:
+    name: Alongside Engineering
+
+servers:
+  - url: https://localhost/api/v1
+    description: Docker Compose (dev)
+
+tags:
+  - name: Usage
+    description: Usage metering and credit tracking
+  - name: Invoices
+    description: Invoice generation and history
+  - name: Payments
+    description: Stripe payment processing
+
+paths:
+  /billing/usage:
+    get:
+      summary: Get current usage metrics
+      description: Not yet implemented.
+      operationId: getUsage
+      tags: [Usage]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /billing/credits:
+    get:
+      summary: Get credit balance
+      description: Not yet implemented.
+      operationId: getCredits
+      tags: [Usage]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /billing/invoices:
+    get:
+      summary: List invoices
+      description: Not yet implemented.
+      operationId: listInvoices
+      tags: [Invoices]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /billing/invoices/{invoiceId}:
+    get:
+      summary: Get invoice
+      description: Not yet implemented.
+      operationId: getInvoice
+      tags: [Invoices]
+      parameters:
+        - name: invoiceId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /billing/payment-methods:
+    get:
+      summary: List payment methods
+      description: Not yet implemented.
+      operationId: listPaymentMethods
+      tags: [Payments]
+      responses:
+        '501':
+          description: Not yet implemented

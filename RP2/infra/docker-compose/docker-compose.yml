@@ -1,0 +1,367 @@
+services:
+  # ============================================
+  # PostgreSQL: Transactional Data
+  # ============================================
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: alongside-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      KEYCLOAK_DATABASE_PASSWORD: ${KEYCLOAK_DATABASE_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./data/postgres/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+      - ./backups/postgres:/backups:rw
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # OpenSearch: Audit Logging (Immutable Indices)
+  # ============================================
+  opensearch:
+    image: opensearchproject/opensearch:2.11.0
+    container_name: alongside-opensearch
+    environment:
+      - discovery.type=single-node
+      - DISABLE_SECURITY_PLUGIN=true
+      - OPENSEARCH_JAVA_OPTS=-Xms2g -Xmx2g
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+      - ./backups/opensearch:/backups:rw
+    ports:
+      - "${OPENSEARCH_PORT}:9200"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "-s", "http://localhost:9200/_cluster/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # Kafka: Event Streaming
+  # ============================================
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.3
+    container_name: alongside-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: ${ZOOKEEPER_PORT}
+      ZOOKEEPER_SYNC_LIMIT: 2
+      ZOOKEEPER_INIT_LIMIT: 5
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_logs:/var/lib/zookeeper/log
+    ports:
+      - "${ZOOKEEPER_PORT}:2181"
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.3
+    container_name: alongside-kafka
+    depends_on:
+      zookeeper:
+        condition: service_started
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://${SERVER_HOST}:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_LOG_SEGMENT_BYTES: 1073741824
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/9092'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # MinIO: Object Storage (Documents, Artifacts)
+  # ============================================
+  minio:
+    image: minio/minio:latest
+    container_name: alongside-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - minio_data:/data
+    ports:
+      - "${MINIO_PORT}:9000"
+      - "${MINIO_CONSOLE_PORT}:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # Valkey: Caching Layer
+  # ============================================
+  valkey:
+    image: valkey/valkey:7.2
+    container_name: alongside-valkey
+    command: valkey-server --appendonly yes
+    volumes:
+      - valkey_data:/data
+    ports:
+      - "${VALKEY_PORT}:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # Keycloak: Identity & Authentication
+  # ============================================
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: alongside-keycloak
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DATABASE_PASSWORD}
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN_USER}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      KC_HOSTNAME_URL: https://${SERVER_HOST}/auth
+      KC_HOSTNAME_ADMIN_URL: https://${SERVER_HOST}/auth
+      KC_HOSTNAME_STRICT_HTTPS: "false"
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_PROXY_HEADERS: xforwarded
+    volumes:
+      - keycloak_data:/opt/keycloak/data
+    ports:
+      - "${KEYCLOAK_PORT}:8080"
+    command: start-dev
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/8080'"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # Swagger UI: API Documentation
+  # ============================================
+  swagger-ui:
+    image: swaggerapi/swagger-ui:latest
+    container_name: alongside-swagger-ui
+    environment:
+      BASE_URL: /api-docs
+      URLS: >-
+        [{"url":"/api-docs/specs/identity-auth.yaml","name":"Identity & Auth"},
+        {"url":"/api-docs/specs/tenant-department.yaml","name":"Tenant & Department"},
+        {"url":"/api-docs/specs/ai-teammate.yaml","name":"AI Teammate"},
+        {"url":"/api-docs/specs/workflow-orchestration.yaml","name":"Workflow Orchestration"},
+        {"url":"/api-docs/specs/artifact-review.yaml","name":"Artifact & Review"},
+        {"url":"/api-docs/specs/rag-knowledge.yaml","name":"RAG & Knowledge"},
+        {"url":"/api-docs/specs/marketplace.yaml","name":"Marketplace"},
+        {"url":"/api-docs/specs/billing-usage.yaml","name":"Billing & Usage"},
+        {"url":"/api-docs/specs/audit-compliance.yaml","name":"Audit & Compliance"}]
+      URLS_PRIMARY_NAME: "Identity & Auth"
+    volumes:
+      - ./configs/swagger/specs:/usr/share/nginx/html/specs:ro
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # Prometheus: Metrics Collection
+  # ============================================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: alongside-prometheus
+    volumes:
+      - ./configs/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT}:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # Grafana: Visualization & Dashboards
+  # ============================================
+  grafana:
+    image: grafana/grafana:latest
+    container_name: alongside-grafana
+    depends_on:
+      prometheus:
+        condition: service_started
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_INSTALL_PLUGINS: grafana-clock-panel
+      GF_SERVER_ROOT_URL: https://${SERVER_HOST}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+    volumes:
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "${GRAFANA_PORT}:3000"
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # OpenSearch Dashboards: Audit Log UI
+  # ============================================
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:2.11.0
+    container_name: alongside-dashboards
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    environment:
+      OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
+      DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
+      SERVER_BASEPATH: /dashboards
+      SERVER_REWRITEBASEPATH: "true"
+    volumes:
+      - opensearch_dashboards_data:/usr/share/opensearch-dashboards/data
+    ports:
+      - "${DASHBOARDS_PORT}:5601"
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # Fluent Bit: Log Aggregation
+  # ============================================
+  fluent-bit:
+    image: fluent/fluent-bit:latest
+    container_name: alongside-fluent-bit
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    volumes:
+      - ./configs/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
+      - ./configs/fluent-bit-parsers.conf:/fluent-bit/etc/fluent-bit-parsers.conf:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "${FLUENT_BIT_PORT}:2020"
+    command: /fluent-bit/bin/fluent-bit -c /fluent-bit/etc/fluent-bit.conf
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # nginx: Reverse Proxy + TLS
+  # ============================================
+  nginx:
+    image: nginx:latest
+    container_name: alongside-nginx
+    depends_on:
+      hello-world:
+        condition: service_healthy
+    volumes:
+      - ./configs/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./configs/certs:/etc/nginx/certs:ro
+    ports:
+      - "80:80"
+      - "443:443"
+    restart: unless-stopped
+    networks:
+      - alongside
+
+  # ============================================
+  # Hello World Service: Integration Validator
+  # ============================================
+  hello-world:
+    build:
+      context: ../../services/hello-world
+      dockerfile: Dockerfile
+    container_name: alongside-hello-world
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+      OPENSEARCH_URL: http://opensearch:9200
+      KAFKA_BROKERS: kafka:9092
+      VALKEY_URL: redis://valkey:6379
+      KEYCLOAK_URL: http://keycloak:8080
+      PORT: ${HELLO_WORLD_PORT}
+    ports:
+      - "${HELLO_WORLD_PORT}:${HELLO_WORLD_PORT}"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/8081'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - alongside
+
+networks:
+  alongside:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  opensearch_data:
+  opensearch_dashboards_data:
+  kafka_data:
+  zookeeper_data:
+  zookeeper_logs:
+  valkey_data:
+  keycloak_data:
+  prometheus_data:
+  grafana_data:
+  minio_data:

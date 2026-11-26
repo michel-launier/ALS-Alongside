@@ -1,0 +1,74 @@
+openapi: 3.1.0
+info:
+  title: Marketplace Service
+  description: |
+    AI Teammate and Workflow template catalog, browse/search,
+    purchase flow, provisioning trigger, and ratings.
+  version: 0.1.0-draft
+  contact:
+    name: Alongside Engineering
+
+servers:
+  - url: https://localhost/api/v1
+    description: Docker Compose (dev)
+
+tags:
+  - name: Catalog
+    description: Marketplace catalog browsing
+  - name: Purchases
+    description: Purchase and provisioning flow
+
+paths:
+  /marketplace/catalog:
+    get:
+      summary: Browse marketplace catalog
+      description: Not yet implemented.
+      operationId: browseCatalog
+      tags: [Catalog]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /marketplace/catalog/{itemId}:
+    get:
+      summary: Get catalog item
+      description: Not yet implemented.
+      operationId: getCatalogItem
+      tags: [Catalog]
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /marketplace/purchases:
+    post:
+      summary: Purchase marketplace item
+      description: Not yet implemented.
+      operationId: purchaseItem
+      tags: [Purchases]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /marketplace/purchases/{purchaseId}:
+    get:
+      summary: Get purchase status
+      description: Not yet implemented.
+      operationId: getPurchase
+      tags: [Purchases]
+      parameters:
+        - name: purchaseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented

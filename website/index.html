@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Alongside - AI Teammates for Modern Teams</title>
+    <meta name="description" content="Alongside embeds AI Teammates directly into your organizational workflows. Create, configure, and deploy AI agents that collaborate with your team on knowledge work.">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <!-- Navigation -->
+    <nav class="navbar">
+        <div class="container">
+            <div class="nav-brand">
+                <span class="logo">◆</span>
+                <span class="brand-name">Alongside</span>
+            </div>
+            <div class="nav-links">
+                <a href="#features" class="nav-link">Features</a>
+                <a href="#how-it-works" class="nav-link">How It Works</a>
+                <a href="#architecture" class="nav-link">Architecture</a>
+                <a href="#use-cases" class="nav-link">Use Cases</a>
+                <a href="#cta" class="nav-link btn-primary">Get Started</a>
+            </div>
+            <button class="mobile-menu-toggle" aria-label="Toggle menu">
+                <span></span>
+                <span></span>
+                <span></span>
+            </button>
+        </div>
+    </nav>
+
+    <!-- Hero Section -->
+    <section class="hero">
+        <div class="container">
+            <div class="hero-content">
+                <h1 class="hero-title">AI Teammates That Work Alongside Your Team</h1>
+                <p class="hero-subtitle">Create, configure, and deploy AI agents that collaborate with humans on knowledge work — managing artifacts, executing workflows, and routing approvals.</p>
+                <div class="hero-actions">
+                    <a href="#cta" class="btn btn-primary">Start Free Trial</a>
+                    <a href="#how-it-works" class="btn btn-secondary">See How It Works</a>
+                </div>
+                <div class="hero-trust">
+                    <p>Trusted by teams of all sizes</p>
+                    <div class="trust-logos">
+                        <span class="trust-item">Startup</span>
+                        <span class="trust-item">SME</span>
+                        <span class="trust-item">Enterprise</span>
+                    </div>
+                </div>
+            </div>
+            <div class="hero-visual">
+                <div class="visual-card">
+                    <div class="visual-header">
+                        <span class="status-badge online">● AI Teammate Active</span>
+                        <span class="status-badge">● Human Approval</span>
+                    </div>
+                    <div class="visual-body">
+                        <div class="teammate-panel">
+                            <div class="teammate-avatar">
+                                <div class="avatar-icon">🤖</div>
+                            </div>
+                            <div class="teammate-info">
+                                <h3 class="teammate-name">Senior Architect AI</h3>
+                                <p class="teammate-role">Proposes workflow, waits for approval, executes when approved</p>
+                            </div>
+                        </div>
+                        <div class="artifact-panel">
+                            <div class="artifact-card">
+                                <span class="artifact-badge">In Progress</span>
+                                <h4>System Architecture Document</h4>
+                                <p class="artifact-meta">3 reviewers • 2 approvals needed</p>
+                                <div class="progress-bar">
+                                    <div class="progress-fill" style="width: 65%"></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Value Proposition -->
+    <section class="value-prop">
+        <div class="container">
+            <div class="value-grid">
+                <div class="value-item">
+                    <div class="value-icon">🤝</div>
+                    <h3>Human-in-the-Loop</h3>
+                    <p>AI proposes, humans explicitly approve before execution. No silent or autonomous actions.</p>
+                </div>
+                <div class="value-item">
+                    <div class="value-icon">🎯</div>
+                    <h3>Artifact-Centric</h3>
+                    <p>State machine FSM manages artifacts through Draft → In Review → Approved → Archived lifecycle.</p>
+                </div>
+                <div class="value-item">
+                    <div class="value-icon">🔄</div>
+                    <h3>Workflow Orchestration</h3>
+                    <p>Department workflows and project workflows with DAG-based design and conditional execution.</p>
+                </div>
+                <div class="value-item">
+                    <div class="value-icon">🔐</div>
+                    <h3>Enterprise Security</h3>
+                    <p>100% tenant isolation, AES-256 encryption, TLS 1.3, and immutable audit trails.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Features Section -->
+    <section id="features" class="features">
+        <div class="container">
+            <div class="section-header">
+                <h2>Powerful Features</h2>
+                <p>Everything you need to deploy AI teammates at scale</p>
+            </div>
+            <div class="features-grid">
+                <div class="feature-card">
+                    <div class="feature-icon">🧠</div>
+                    <h3>AI Teammate Roles</h3>
+                    <p>Pre-built roles like Product Manager, Senior Engineer, and Architect — plus custom roles tailored to your needs.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">✨</div>
+                    <h3>Prompt Wizard</h3>
+                    <p>Guided interface to craft perfect prompts for any teammate role with built-in best practices.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">📊</div>
+                    <h3>Multi-Reviewer Aggregation</h3>
+                    <p>Collect feedback from multiple reviewers, aggregate opinions, and detect conflicts before final decisions.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">🔍</div>
+                    <h3>RAG & Knowledge</h3>
+                    <p>Vector-powered semantic search across all artifacts, with tenant-scoped vector partitioning.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">🛡️</div>
+                    <h3>Audit & Compliance</h3>
+                    <p>Immutable hash-chained audit log with 7-year retention, tamper detection, and compliance reporting.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">🔗</div>
+                    <h3>MCP Integration</h3>
+                    <p>Model Context Protocol as universal tool adapter — deploy MCP servers for new integrations without code changes.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">💳</div>
+                    <h3>Marketplace</h3>
+                    <p>Browse, search, and purchase AI teammate roles. Includes ratings and reviews from the community.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">📈</div>
+                    <h3>Billing & Usage</h3>
+                    <p>Usage metering, credit calculation, invoice generation, budget alerts, and Stripe payment processing.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- How It Works -->
+    <section id="how-it-works" class="how-it-works">
+        <div class="container">
+            <div class="section-header">
+                <h2>How It Works</h2>
+                <p>Deploy AI teammates in four simple steps</p>
+            </div>
+            <div class="steps">
+                <div class="step">
+                    <div class="step-number">1</div>
+                    <div class="step-content">
+                        <h3>Create a Role Blueprint</h3>
+                        <p>Define your AI teammate's personality, expertise, and capabilities using our guided Prompt Wizard.</p>
+                    </div>
+                </div>
+                <div class="step">
+                    <div class="step-number">2</div>
+                    <div class="step-content">
+                        <h3>Instantiate as Teammate</h3>
+                        <p>Deploy the blueprint as a live AI Teammate with a persistent identity and experience level (Junior/Intermediate/Senior/Custom).</p>
+                    </div>
+                </div>
+                <div class="step">
+                    <div class="step-number">3</div>
+                    <div class="step-content">
+                        <h3>Configure Workflows</h3>
+                        <p>Set up department workflows and project workflows with DAG-based designs for sequential, parallel, and conditional execution.</p>
+                    </div>
+                </div>
+                <div class="step">
+                    <div class="step-number">4</div>
+                    <div class="step-content">
+                        <h3>Get Human Approval</h3>
+                        <p>AI Teammates propose actions and workflows — humans explicitly approve before execution. Full audit trail maintained.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Architecture Section -->
+    <section id="architecture" class="architecture">
+        <div class="container">
+            <div class="section-header">
+                <h2>Architecture</h2>
+                <p>Built for scale, security, and enterprise-grade reliability</p>
+            </div>
+            <div class="architecture-content">
+                <div class="arch-diagram">
+                    <div class="arch-box primary">Identity & Auth<br><span class="arch-role">Infra Source</span></div>
+                    <div class="arch-arrow">→</div>
+                    <div class="arch-box primary">Tenant & Dept<br><span class="arch-role">Infra Source</span></div>
+                    <div class="arch-arrow">→</div>
+                    <div class="arch-box core">AI Teammate<br><span class="arch-role">Core Domain</span></div>
+                    <div class="arch-arrow">→</div>
+                    <div class="arch-box core">Workflow<br><span class="arch-role">Core Domain</span></div>
+                    <div class="arch-arrow">→</div>
+                    <div class="arch-box core">Artifact & Review<br><span class="arch-role">Core Domain</span></div>
+                    <div class="arch-arrow">→</div>
+                    <div class="arch-box core">RAG & Knowledge<br><span class="arch-role">Core Domain</span></div>
+                    <div class="arch-arrow">→</div>
+                    <div class="arch-box supporting">Marketplace<br><span class="arch-role">Supporting</span></div>
+                    <div class="arch-arrow">→</div>
+                    <div class="arch-box supporting">Billing & Usage<br><span class="arch-role">Supporting</span></div>
+                    <div class="arch-arrow">→</div>
+                    <div class="arch-box infra">Audit & Compliance<br><span class="arch-role">Infra Sink</span></div>
+                </div>
+                <div class="arch-info">
+                    <div class="arch-stats">
+                        <div class="stat-item">
+                            <div class="stat-number">9</div>
+                            <div class="stat-label">Microservices</div>
+                        </div>
+                        <div class="stat-item">
+                            <div class="stat-number">54</div>
+                            <div class="stat-label">Entities</div>
+                        </div>
+                        <div class="stat-item">
+                            <div class="stat-number">110</div>
+                            <div class="stat-label">Relationships</div>
+                        </div>
+                        <div class="stat-item">
+                            <div class="stat-number">15</div>
+                            <div class="stat-label">MVP Features</div>
+                        </div>
+                    </div>
+                    <div class="arch-features">
+                        <div class="arch-feature">
+                            <strong>Multi-Tenant SaaS</strong>
+                            <p>Complete tenant isolation with row-level security and tenant_id predicates.</p>
+                        </div>
+                        <div class="arch-feature">
+                            <strong>Event-Driven</strong>
+                            <p>Kafka-based event streaming with Debezium CDC for audit trail.</p>
+                        </div>
+                        <div class="arch-feature">
+                            <strong>Outbox Pattern</strong>
+                            <p>All domain writes co-commit audit entries for reliability.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Use Cases -->
+    <section id="use-cases" class="use-cases">
+        <div class="container">
+            <div class="section-header">
+                <h2>Use Cases</h2>
+                <p>From startups to enterprises, along for the journey</p>
+            </div>
+            <div class="use-cases-grid">
+                <div class="use-case-card">
+                    <div class="use-case-icon">🚀</div>
+                    <h3>Startup Teams</h3>
+                    <p>Accelerate decision-making with AI teammates that help with architecture reviews, code reviews, and workflow automation. Focus on building, let AI help with governance.</p>
+                </div>
+                <div class="use-case-card">
+                    <div class="use-case-icon">⚡</div>
+                    <h3>SMEs & Growing Teams</h3>
+                    <p>Scale your team's capabilities without expanding headcount. Deploy specialized AI Teammates for product management, engineering, and system architecture.</p>
+                </div>
+                <div class="use-case-card">
+                    <div class="use-case-icon">🏢</div>
+                    <h3>Enterprises</h3>
+                    <p>Enterprise-grade security, compliance, and governance. Multi-tenant isolation, immutable audit trails, and SOC 2/HIPAA compliance posture.</p>
+                </div>
+                <div class="use-case-card">
+                    <div class="use-case-icon">🎯</div>
+                    <h3>Knowledge Work</h3>
+                    <p>Manage artifacts, coordinate approvals, and execute workflows across departments. AI proposes intelligent workflows, humans approve and steer direction.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- CTA Section -->
+    <section id="cta" class="cta">
+        <div class="container">
+            <div class="cta-content">
+                <h2>Ready to Bring AI Teammates to Your Team?</h2>
+                <p>Start free with no credit card required. Deploy AI Teammates that work alongside your team today.</p>
+                <form class="cta-form">
+                    <input type="email" placeholder="Enter your work email" required>
+                    <button type="submit" class="btn btn-primary">Get Started Free</button>
+                </form>
+                <p class="cta-note">No credit card required • 14-day free trial • Cancel anytime</p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="footer">
+        <div class="container">
+            <div class="footer-content">
+                <div class="footer-brand">
+                    <span class="logo">◆</span>
+                    <span class="brand-name">Alongside</span>
+                </div>
+                <div class="footer-links">
+                    <div class="footer-section">
+                        <h4>Product</h4>
+                        <a href="#features">Features</a>
+                        <a href="#architecture">Architecture</a>
+                        <a href="#use-cases">Use Cases</a>
+                    </div>
+                    <div class="footer-section">
+                        <h4>Company</h4>
+                        <a href="#">About</a>
+                        <a href="#">Blog</a>
+                        <a href="#">Careers</a>
+                    </div>
+                    <div class="footer-section">
+                        <h4>Resources</h4>
+                        <a href="#">Documentation</a>
+                        <a href="#">API Reference</a>
+                        <a href="#">Security</a>
+                    </div>
+                    <div class="footer-section">
+                        <h4>Legal</h4>
+                        <a href="#">Privacy</a>
+                        <a href="#">Terms</a>
+                        <a href="#">Security</a>
+                    </div>
+                </div>
+                <div class="footer-social">
+                    <a href="#" aria-label="Twitter"><span>𝕏</span></a>
+                    <a href="#" aria-label="GitHub"><span>⌘</span></a>
+                    <a href="#" aria-label="LinkedIn"><span>in</span></a>
+                </div>
+            </div>
+            <div class="footer-bottom">
+                <p>&copy; 2026 Alongside. All rights reserved.</p>
+            </div>
+        </div>
+    </footer>
+
+    <script src="script.js"></script>
+</body>
+</html>

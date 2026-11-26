@@ -1,0 +1,79 @@
+openapi: 3.1.0
+info:
+  title: Identity & Auth Service
+  description: |
+    Authentication, MFA, RBAC, and JWT issuance via Keycloak.
+    Manages user sessions, OAuth 2.0 / OIDC flows, and service account credentials.
+  version: 0.1.0-draft
+  contact:
+    name: Alongside Engineering
+
+servers:
+  - url: https://localhost/api/v1
+    description: Docker Compose (dev)
+
+tags:
+  - name: Auth
+    description: Authentication and token operations
+  - name: Users
+    description: User management
+  - name: Roles
+    description: RBAC role assignments
+
+paths:
+  /auth/login:
+    post:
+      summary: Initiate login
+      description: Not yet implemented.
+      operationId: login
+      tags: [Auth]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /auth/logout:
+    post:
+      summary: Logout
+      description: Not yet implemented.
+      operationId: logout
+      tags: [Auth]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /auth/token/refresh:
+    post:
+      summary: Refresh access token
+      description: Not yet implemented.
+      operationId: refreshToken
+      tags: [Auth]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /users:
+    get:
+      summary: List users
+      description: Not yet implemented.
+      operationId: listUsers
+      tags: [Users]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /users/{userId}/roles:
+    get:
+      summary: Get user role assignments
+      description: Not yet implemented.
+      operationId: getUserRoles
+      tags: [Roles]
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented

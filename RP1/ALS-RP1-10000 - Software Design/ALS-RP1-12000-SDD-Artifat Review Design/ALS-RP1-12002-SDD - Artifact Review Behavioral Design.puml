@@ -1,0 +1,634 @@
+' ════════════════════════════════════════════════════════════════════
+' ARTIFACT REVIEW — BEHAVIORAL DESIGN
+' Document ID : ALS-RP1-12002-SDD
+' Version     : 1.0.0
+' Status      : Draft
+' Date        : 2026-04-16
+'
+' COMPONENT SCOPE
+'   Phase 3 — Review & Comment Disposition: parallel Reviewer evaluation,
+'   Owner Comment Disposition management (Direct Acceptance and Comment
+'   Discussion paths), AND-gate enforcement, and conflict detection.
+'
+'   Phase 4 — Evaluate Votes & Decide: approval aggregation policy
+'   evaluation, impasse detection and resolution, Department Lead override,
+'   Review Package creation, and outcome branching (Approved → Consistency
+'   Review, Re-Review → new cycle, Rejected → Archived).
+'
+'   Out of scope: review initiation (ALS-RP1-11000), AI Polish Cycle
+'   (ALS-RP1-11000), Phase 5 Consistency Check (ALS-RP1-13000-SDD).
+'
+' DIAGRAM INDEX
+'   Activity Diagrams
+'     [A1] Overview       — Phase 3 → Phase 4 and the three outcome paths.
+'     [A2] Phase 3        — Review & Comment Disposition.
+'                           One fork path per designated Reviewer.
+'                           Each path: Reviewer evaluation + Owner disposition.
+'     [A3] Phase 4        — Evaluate Votes & Decide.
+'                           Vote aggregation, impasse, DL override, Review
+'                           Package creation, outcome branches.
+'
+' CROSS-CUTTING REFERENCES
+'   Requirements         : ALS-RP1-00015-REQ (§8) · ALS-RP1-00017-REQ (§2–3)
+'   State machine        : ALS-RP1-12003-SDD (TBD) · ALS-RP1-10003-SM
+'   Decision tables      : ALS-RP1-12004-SDD (TBD) · ALS-RP1-10004-DT (DT-03, DT-04)
+'   Operation contracts  : ALS-RP1-12005-SDD (TBD)
+'   API specification    : ALS-RP1-12006-SDD (TBD)
+'   RTM                  : ALS-RP1-12001-RTM
+'
+' SPECIFICATION STANDARD
+'   ALS-RP1-90011-STD — Activity Specification Standard for Code Generation
+'   Layer 5 (Behavior): swimlane-per-actor, REQ annotations on every
+'   business rule note, precondition/postcondition block per diagram.
+' ════════════════════════════════════════════════════════════════════
+
+
+' ─────────────────────────────────────────────────────────────────────
+' SKINPARAM (applied to all diagrams in this file)
+' ─────────────────────────────────────────────────────────────────────
+
+' !include skinparam_defaults.iuml
+
+
+' ────────────────────────────────────────────────────────────────────
+' [A1] ACTIVITY — OVERVIEW
+'
+' Entry:  Artifact in In Review state. All Reviewers have been assigned.
+'         One Review Sheet per Reviewer has been created.
+' Exit:   Exactly one of three outcomes:
+'           (a) Artifact → Consistency Review (T-03 or T-04) → Phase 5.
+'           (b) New Artifact revision created; review cycle restarted → Phase 3.
+'           (c) Artifact → Archived; content preserved in Review Package.
+' Actors: Reviewer, Owner, Department Lead.
+' ────────────────────────────────────────────────────────────────────
+
+@startuml "Artifact Review — [A1] Overview"
+
+' Artifact State on Entry : In Review (content immutable — REQ-REV-009)
+' Preconditions:
+'   - Artifact in In Review state.
+'   - reviewer_ids assigned; approval_policy configured (Phase 2 output).
+'   - One Review Sheet per designated Reviewer created (REQ-RS-001).
+' Postconditions — exactly one of three exits:
+'   (a) Artifact → Consistency Review (approval score meets threshold, no Re-Review requested).
+'   (b) New Artifact revision; review cycle restarted (approval score meets threshold, at least one Re-Review requested).
+'   (c) Artifact → Archived (approval score does not meet threshold, or DL override reject).
+' Outputs:
+'   - Review Package archived regardless of outcome (REQ-TRN-002a).
+
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityBorderColor      #4A6FA5
+skinparam ActivityFontSize         13
+skinparam ArrowColor               #4A6FA5
+skinparam ArrowFontSize            11
+skinparam NoteBackgroundColor      #FFFDE7
+skinparam NoteBorderColor          #E6AC00
+skinparam NoteFontSize             11
+skinparam swimlaneBorderColor      #4A6FA5
+skinparam swimlaneBorderThickness  2
+skinparam SwimlaneTitleFontStyle   bold
+skinparam SwimlaneTitleFontSize    14
+
+title Artifact Review — Overview
+
+|#FFF0DC|Reviewer|
+start
+
+:Phase 3 — Review & Comment Disposition;
+note right
+  **Detail:** diagram [A2]
+  ....
+  All Reviewers evaluate in parallel.
+  Owner disposes Comments concurrently
+  per submitted Review Sheet.
+  AND-gate: all_sheets_submitted = true
+  AND all_comments_disposed = true.
+  ....
+  Outputs: disposition_vote per Reviewer.
+  comment_disposition per Comment.
+  ....
+  REQ-REV-007 · REQ-RS-011
+  ALS-RP1-00015-REQ §8.2 · ALS-RP1-00017-REQ §2–3
+end note
+
+|#D9EDD9|Owner|
+:Phase 4 — Evaluate Votes & Decide;
+note right
+  **Detail:** diagram [A3]
+  ....
+  Aggregation policy applied to votes.
+  Impasse triggers Owner resolution attempt;
+  unresolved impasse escalates to DL override.
+  Review Package created before any outcome
+  transition (REQ-TRN-002a).
+  ....
+  REQ-REV-012 · REQ-REV-014 · REQ-REV-015
+  REQ-REV-016 · REQ-TRN-002a
+  ALS-RP1-00015-REQ §8.3–8.7
+end note
+
+if (Approval score does not meet\nthreshold or DL Override Reject?) then (yes — Rejected)
+
+  :Artifact → Archived;
+  note right
+    Automatic system action.
+    Content preserved in Review Package.
+    Publication and re-review not permitted
+    on this Artifact version.
+    ....
+    REQ-REV-015 · ALS-RP1-00015-REQ §8.5
+  end note
+  stop
+
+elseif (Approval score meets threshold\nand no Re-Review requested?) then (yes — Approved)
+
+  :Enter Consistency Review (Phase 5);
+  note right
+    T-03: as-is — REQ-REV-012-a
+    T-04: revised — REQ-REV-012-b
+    ....
+    Artifact → **Consistency Review** state.
+    Detail: ALS-RP1-13000-SDD.
+  end note
+  stop
+
+else (Approval score meets threshold\nand at least one Re-Review requested)
+
+  :Create new Artifact revision;\nInitiate fresh review cycle;
+  note right
+    Incorporates all Accepted and Modified
+    Comment Dispositions. Refused Dispositions
+    NOT incorporated.
+    Designated Reviewers: only those who
+    submitted Request Re-Review.
+    Cycle re-enters Phase 3.
+    ....
+    REQ-REV-014 · ALS-RP1-00015-REQ §8.4
+  end note
+  stop
+
+endif
+
+@enduml
+
+
+' ────────────────────────────────────────────────────────────────────
+' [A2] ACTIVITY — PHASE 3: REVIEW & COMMENT DISPOSITION
+'
+' Entry:  Artifact in In Review state. One Review Sheet per Reviewer
+'         created by system on Artifact entry to In Review.
+' Preconditions:
+'   - Artifact in In Review state (REQ-REV-009).
+'   - reviewer_ids assigned; approval_policy configured.
+'   - Exactly one Review Sheet created per designated Reviewer (REQ-RS-001).
+' Postconditions (AND-gate — both must hold before Phase 4 entry):
+'   - all_sheets_submitted = true  (REQ-RS-011).
+'   - all_comments_disposed = true (REQ-RS-011).
+' Outputs to Phase 4:
+'   - disposition_vote per Reviewer (Approved / Request Re-Review / Rejected).
+'   - comment_disposition per Comment (Accepted / Modified / Refused).
+' ────────────────────────────────────────────────────────────────────
+
+@startuml "Artifact Review — [A2] Phase 3: Review & Comment Disposition"
+
+' Artifact State on Entry : In Review (content immutable — REQ-REV-009)
+' Preconditions:
+'   - Artifact in In Review state.
+'   - reviewer_ids assigned and approval_policy configured.
+'   - One Review Sheet created per designated Reviewer (REQ-RS-001).
+' Postconditions (AND-gate — both must hold before Phase 4 entry):
+'   - all_sheets_submitted = true  (all active Reviewers submitted — REQ-RS-011).
+'   - all_comments_disposed = true (all Comments have a final Disposition — REQ-RS-011).
+' Outputs to Phase 4:
+'   - disposition_vote per Reviewer (Approved / Request Re-Review / Rejected).
+'   - comment_disposition per Comment (Accepted / Modified / Refused).
+
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityBorderColor      #4A6FA5
+skinparam ActivityFontSize         13
+skinparam ArrowColor               #4A6FA5
+skinparam ArrowFontSize            11
+skinparam NoteBackgroundColor      #FFFDE7
+skinparam NoteBorderColor          #E6AC00
+skinparam NoteFontSize             11
+skinparam swimlaneBorderColor      #4A6FA5
+skinparam swimlaneBorderThickness  2
+skinparam SwimlaneTitleFontStyle   bold
+skinparam SwimlaneTitleFontSize    14
+
+title Artifact Review — Phase 3: Review & Comment Disposition
+
+|#FFF0DC|Reviewer|
+start
+
+note right
+  **Pre:** Artifact in **In Review** state.
+  approval_policy and reviewer_ids set.
+  One Review Sheet per Reviewer created.
+  Artifact content immutable while In Review.
+  ....
+  **Post (AND-gate):**
+  all_sheets_submitted = true.
+  all_comments_disposed = true.
+  ....
+  **Outputs:** disposition_vote per Reviewer.
+  comment_disposition per Comment.
+  ....
+  REQ-REV-009 · REQ-RS-011
+end note
+
+label review_cycle
+fork
+
+  :Create Review Sheet;
+  note right
+    System creates exactly one Review Sheet per
+    designated Reviewer on Artifact entry to In Review.
+    All Reviewers evaluate in parallel.
+    Reviewer is the sole author of their Review Sheet;
+    no other actor may author or submit on their behalf.
+    ....
+    REQ-RS-001 · REQ-RS-007
+    ALS-RP1-00017-REQ §2.1 · §2.4
+  end note
+
+  :Evaluate Artifact content\n(quality, correctness,\ncompleteness, compliance);
+
+  :Record zero or more Comments\n(each with optional location\nreference and description);
+  note right
+    Comments are structured (JSONB format) to
+    support AI-assisted incorporation post-review.
+    Location reference is optional; text body
+    is required.
+    ....
+    REQ-RS-002 · REQ-REV-010
+    ALS-RP1-00017-REQ §2.1
+  end note
+
+  :Record overall Disposition Vote;
+  note right
+    **Approved** — accepts Artifact.
+    Comments may be included as non-blocking
+    feedback; Owner still dispositions every Comment.
+    ....
+    **Request Re-Review** — requires revision and
+    re-evaluation. At least one Comment explaining
+    the basis is mandatory.
+    ....
+    **Rejected** — Artifact cannot be approved even
+    with all Comments incorporated. At least one
+    Comment explaining the basis is mandatory.
+    ....
+    REQ-RS-003 · REQ-RS-004
+    ALS-RP1-00017-REQ §2.1
+  end note
+
+  :Submit Review Sheet;
+  note right
+    Constitutes the Reviewer's formal delivery of
+    feedback to the Owner. Comments and Disposition
+    Vote become immutable on submission.
+    No correction path exists after submission.
+    Comment Discussions may be appended after
+    submission while Artifact remains In Review.
+    ....
+    REQ-RS-005-a · REQ-RS-005-b
+    ALS-RP1-00017-REQ §2.2
+  end note
+
+  |#D9EDD9|Owner|
+  note right
+    Owner notified on each submission.
+    Comment Disposition may begin immediately —
+    no need to wait for all Reviewers to submit.
+    Owner is the sole actor permitted to record
+    Comment Dispositions (REQ-RS-013).
+    ....
+    REQ-REV-013 · ALS-RP1-00015-REQ §8.2
+  end note
+
+  repeat
+
+    :Process next Comment;
+    note right
+      Conflicting Comments across Review Sheets
+      (Conflict status) must be resolved by the Owner
+      before a final approval decision may be issued.
+      ....
+      REQ-REV-025 · ALS-RP1-00015-REQ §8.8
+    end note
+
+    if (Accept Comment as-is?) then (yes)
+
+      :Record **Accepted**\nComment Disposition;
+      note right
+        Direct Acceptance: Owner agrees with
+        the Comment as stated. No Discussion required.
+        Disposition immutable once recorded.
+        ....
+        REQ-RS-010-a · REQ-RS-019
+        ALS-RP1-00017-REQ §3.1
+      end note
+
+    else (no)
+
+      :Initiate Comment Discussion\nwith Reviewer;
+      note right
+        Comment must not be silently disregarded.
+        Discussion is an append-only chat thread
+        attached to the Comment.
+        Entries are immutable once posted and never
+        modify the original Comment text.
+        Initiating Discussion does NOT trigger a
+        state transition on the Artifact.
+        ....
+        REQ-RS-015 · REQ-RS-016 · REQ-RS-018
+        ALS-RP1-00017-REQ §3.2
+      end note
+
+      |#FFF0DC|Reviewer|
+      :Participate in\nComment Discussion;
+      note right
+        Reviewer is notified of new Discussion entries.
+        Clarifies intent, negotiates outcome,
+        and reaches documented consensus with Owner.
+        ....
+        REQ-RS-017 · ALS-RP1-00017-REQ §3.2
+      end note
+
+      |#D9EDD9|Owner|
+      :Record **Modified** or **Refused**\nComment Disposition;
+      note right
+        **Modified** — a variation of the Comment is
+        applied as agreed in Discussion.
+        ....
+        **Refused** — Comment will not be applied;
+        basis must be documented in Discussion.
+        Written justification mandatory.
+        Disposition immutable once recorded.
+        ....
+        REQ-RS-010-b · REQ-RS-019 · REQ-REV-031
+        ALS-RP1-00017-REQ §3.1
+      end note
+
+    endif
+
+  repeat while (Unresolved Comments remain\non this Review Sheet?) is (yes)
+  -> no;
+
+fork again
+  :(one parallel path\nper designated Reviewer);
+end fork
+
+note right
+  AND-gate:
+  all_sheets_submitted = true
+  AND all_comments_disposed = true
+  before Phase 4 may proceed.
+  ....
+  Empty Review Sheets (no Comments) always carry an
+  Approved disposition and require no Comment
+  Disposition processing (REQ-RS-012).
+  ....
+  If a recorded Disposition must be changed,
+  the Artifact must be returned to Draft state
+  and a new review cycle initiated (REQ-RS-019).
+  ....
+  REQ-RS-011 · REQ-RS-012 · REQ-RS-019
+  ALS-RP1-00017-REQ §3.1 · §3.3
+end note
+
+stop
+
+@enduml
+
+
+' ────────────────────────────────────────────────────────────────────
+' [A3] ACTIVITY — PHASE 4: EVALUATE VOTES & DECIDE
+'
+' Entry:  In Review state, AND-gate cleared.
+' Preconditions:
+'   - all_sheets_submitted = true (REQ-RS-011).
+'   - all_comments_disposed = true (REQ-RS-011).
+'   - Aggregated disposition_votes available.
+' Postconditions — exactly one of three outcomes:
+'   (a) Consistency Review : Artifact → Consistency Review (T-03 or T-04) → Phase 5.
+'   (b) Re-Review          : New Artifact revision; review cycle restarted → Phase 3.
+'   (c) Rejected           : Artifact → Archived; content in Review Package.
+' Note: Review Package is created and archived BEFORE any outcome transition
+'   (REQ-TRN-002a). This is a mandatory pre-condition for all three outcome paths.
+' ────────────────────────────────────────────────────────────────────
+
+@startuml "Artifact Review — [A3] Phase 4: Evaluate Votes & Decide"
+
+' Artifact State on Entry : In Review
+' Preconditions:
+'   - all_sheets_submitted = true (REQ-RS-011).
+'   - all_comments_disposed = true (REQ-RS-011).
+'   - Aggregated disposition_votes available.
+' Postconditions — exactly one of three outcomes:
+'   (a) Consistency Review: Artifact → Consistency Review (T-03 / T-04) → Phase 5.
+'   (b) Re-Review: New Artifact revision created; new review cycle initiated → Phase 3.
+'   (c) Rejected: Artifact → Archived; content preserved in Review Package.
+' Invariant:
+'   Review Package created and archived BEFORE any lifecycle transition (REQ-TRN-002a).
+
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityBorderColor      #4A6FA5
+skinparam ActivityFontSize         13
+skinparam ArrowColor               #4A6FA5
+skinparam ArrowFontSize            11
+skinparam NoteBackgroundColor      #FFFDE7
+skinparam NoteBorderColor          #E6AC00
+skinparam NoteFontSize             11
+skinparam swimlaneBorderColor      #4A6FA5
+skinparam swimlaneBorderThickness  2
+skinparam SwimlaneTitleFontStyle   bold
+skinparam SwimlaneTitleFontSize    14
+
+title Artifact Review — Phase 4: Evaluate Votes & Decide
+
+|#D9EDD9|Owner|
+start
+
+note right
+  **Pre:** all_sheets_submitted = true.
+  all_comments_disposed = true.
+  Aggregated disposition_votes available.
+  ....
+  **Post:** one of three outcomes:
+  (a) Consistency Review → Phase 5.
+  (b) Re-Review → new cycle (Phase 3).
+  (c) Rejected → Archived.
+  ....
+  Invariant: Review Package created
+  before any outcome transition.
+end note
+
+:Compute Approval Score\nand Evaluate Against Threshold;
+note right
+  **Approval score** = count of Reviewers who
+  submitted Approved (with or without Comments)
+  or Request Re-Review.
+  ....
+  **Unanimous:** approval score must equal
+  the total number of designated Reviewers.
+  **Majority:** approval score must exceed 50%
+  of the total number of designated Reviewers.
+  ....
+  System notifies Owner when approval score
+  meets threshold (REQ-REV-022 / REQ-REV-023)
+  or when rejection is determined (REQ-REV-024).
+  ....
+  REQ-REV-019a · REQ-REV-020 · REQ-REV-021
+  REQ-REV-022 · REQ-REV-023 · REQ-REV-024
+  ALS-RP1-00015-REQ §8.8
+  See DT-03 / DT-04 · ALS-RP1-10004-DT
+end note
+
+if (Impasse — approval score does not\nmeet threshold and rejection\nthreshold not met?) then (yes)
+
+  :Notify Owner;\nFlag review cycle as blocked;
+  note right
+    Approval score does not meet the configured
+    threshold AND the vote split does not satisfy
+    the rejection condition either (e.g., mixed
+    Approved / Rejected under Majority policy
+    where neither side reaches >50%).
+    ....
+    REQ-REV-016 · ALS-RP1-00015-REQ §8.6
+  end note
+
+  :Owner attempts resolution through\ndiscussion with blocking Reviewers;
+  note right
+    Objective: reach a disposition change that
+    moves the approval score above the threshold
+    or satisfies the rejection condition.
+    ....
+    REQ-REV-016a · ALS-RP1-00015-REQ §8.6
+  end note
+
+  if (Impasse resolved\nthrough discussion?) then (no)
+
+    :Escalate to Department Lead;
+    note right
+      REQ-REV-016b · ALS-RP1-00015-REQ §8.6
+    end note
+
+    |#EDE0F5|Department Lead|
+    :Override review outcome\n(Approve or Reject);
+    note right
+      Authority restricted to DLs of the Artifact's
+      Department or any direct ancestor Department.
+      Mandatory written justification required.
+      Elevated-priority audit event recorded.
+      Bypasses both Reviewer threshold and
+      Comment Disposition gate.
+      ....
+      REQ-REV-017 · REQ-REV-018 · REQ-REV-019
+      ALS-RP1-00015-REQ §8.7
+    end note
+
+    |#D9EDD9|Owner|
+  endif
+
+endif
+
+:Create and Archive Review Package;
+note right
+  Created BEFORE any lifecycle state transition.
+  Mandatory pre-condition for all three outcome paths.
+  ....
+  Package contains:
+  · Artifact version that was in In Review state.
+  · All Review Sheets for the review instance.
+  · All associated Comment Discussions.
+  ....
+  Archived immediately upon creation.
+  No modification permitted after archival.
+  Reference recorded in produced Artifact metadata.
+  System automatically closes all Review Sheets
+  for the review instance (no manual action required).
+  ....
+  REQ-TRN-002a · REQ-RS-STR-001 · REQ-RS-STR-002
+  REQ-RS-STR-003 · REQ-RS-005-c · REQ-RS-009
+  ALS-RP1-00017-REQ §7
+end note
+
+if (Approval score does not meet threshold\nor DL Override Reject?) then (yes)
+
+  note right
+    Artifact → **Archived** state (automatic system action).
+    Content preserved in Review Package.
+    Publication and re-review are not permitted
+    on this Artifact version.
+    ....
+    REQ-REV-015 · ALS-RP1-00015-REQ §8.5
+  end note
+  stop
+
+elseif (Approval score meets threshold\nand no Re-Review requested?) then (yes)
+
+  if (Owner applies Comments\nto Artifact content?) then (yes)
+
+    :Incorporate all Accepted and\nModified Comment Dispositions into\nnew Artifact revision;
+    note right
+      Only Accepted and Modified Comment Dispositions
+      are incorporated. Comments with Refused
+      disposition SHALL NOT be incorporated.
+      ....
+      REQ-REV-012-b · ALS-RP1-00015-REQ §8.3
+    end note
+
+    :Enter Consistency Review\nwith revised Artifact (T-04);
+    note right
+      New revision created.
+      Artifact → **Consistency Review** state.
+      No new review cycle initiated.
+      Consistency check runs on revised content.
+      ....
+      REQ-REV-012-b · REQ-RPCK-001
+      ALS-RP1-00015-REQ §8.3
+    end note
+
+  else (no changes)
+
+    :Enter Consistency Review\nArtifact as-is (T-03);
+    note right
+      Artifact → **Consistency Review** state.
+      Consistency check runs on current content.
+      ....
+      REQ-REV-012-a · REQ-RPCK-001
+      ALS-RP1-00015-REQ §8.3
+    end note
+
+  endif
+  stop
+
+else (Approval score meets threshold\nand at least one Re-Review requested)
+
+  :Incorporate all Accepted and Modified\nComment Dispositions into\nnew Artifact revision;
+  note right
+    Only Accepted and Modified Comment Dispositions
+    are incorporated. Comments with Refused
+    disposition SHALL NOT be incorporated.
+    ....
+    REQ-REV-014 · ALS-RP1-00015-REQ §8.4
+    ALS-RP1-00017-REQ §2.4
+  end note
+
+  :Initiate fresh review cycle with same Owner;\nDesignate only Reviewers who submitted\nRequest Re-Review as designated Reviewers;
+  note right
+    New Artifact version created.
+    Only Reviewers who submitted Request Re-Review
+    are designated for the new cycle.
+    Cycle re-enters Phase 3 (label review_cycle).
+    ....
+    REQ-REV-004 · REQ-REV-014
+    ALS-RP1-00015-REQ §8.4
+  end note
+  stop
+
+endif
+
+@enduml

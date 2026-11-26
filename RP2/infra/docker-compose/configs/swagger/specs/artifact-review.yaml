@@ -1,0 +1,145 @@
+openapi: 3.1.0
+info:
+  title: Artifact & Review Service
+  description: |
+    Artifact FSM (Draft → In Review → Approved → Archived), versioning,
+    multi-reviewer feedback aggregation, and Release Package assembly.
+  version: 0.1.0-draft
+  contact:
+    name: Alongside Engineering
+
+servers:
+  - url: https://localhost/api/v1
+    description: Docker Compose (dev)
+
+tags:
+  - name: Artifacts
+    description: Artifact lifecycle management
+  - name: Versions
+    description: Artifact version history
+  - name: Reviews
+    description: Multi-reviewer feedback and approval
+  - name: Release Packages
+    description: Approved artifact collections
+
+paths:
+  /artifacts:
+    get:
+      summary: List artifacts
+      description: Not yet implemented.
+      operationId: listArtifacts
+      tags: [Artifacts]
+      responses:
+        '501':
+          description: Not yet implemented
+    post:
+      summary: Create artifact
+      description: Not yet implemented.
+      operationId: createArtifact
+      tags: [Artifacts]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /artifacts/{artifactId}:
+    get:
+      summary: Get artifact
+      description: Not yet implemented.
+      operationId: getArtifact
+      tags: [Artifacts]
+      parameters:
+        - name: artifactId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /artifacts/{artifactId}/submit:
+    post:
+      summary: Submit artifact for review
+      description: Not yet implemented. Transitions artifact from Draft to In Review.
+      operationId: submitArtifact
+      tags: [Artifacts]
+      parameters:
+        - name: artifactId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /artifacts/{artifactId}/versions:
+    get:
+      summary: List artifact versions
+      description: Not yet implemented.
+      operationId: listVersions
+      tags: [Versions]
+      parameters:
+        - name: artifactId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /artifacts/{artifactId}/reviews:
+    post:
+      summary: Create review
+      description: Not yet implemented.
+      operationId: createReview
+      tags: [Reviews]
+      parameters:
+        - name: artifactId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /reviews/{reviewId}/feedback:
+    post:
+      summary: Submit reviewer feedback
+      description: Not yet implemented.
+      operationId: submitFeedback
+      tags: [Reviews]
+      parameters:
+        - name: reviewId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /release-packages:
+    get:
+      summary: List release packages
+      description: Not yet implemented.
+      operationId: listReleasePackages
+      tags: [Release Packages]
+      responses:
+        '501':
+          description: Not yet implemented
+    post:
+      summary: Create release package
+      description: Not yet implemented.
+      operationId: createReleasePackage
+      tags: [Release Packages]
+      responses:
+        '501':
+          description: Not yet implemented

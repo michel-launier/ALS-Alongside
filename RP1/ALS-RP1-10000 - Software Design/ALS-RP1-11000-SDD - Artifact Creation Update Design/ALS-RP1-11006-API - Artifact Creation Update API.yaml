@@ -1,0 +1,1368 @@
+openapi: 3.1.0
+
+info:
+  title: Alongside — Artifact Creation and Update API
+  description: |
+    REST API for the **Artifact Creation and Update** component of the Alongside platform.
+    This document covers Phases 1, 2, and 2b of the Artifact workflow:
+
+    - **Phase 1 — Workflow Triggering:** Release Package selection, sensitivity cascade,
+      Owner assignment, and `release_package_execution` creation.
+    - **Phase 2 — Artifact Creation:** AI Teammate generates content; Artifact enters `Draft`
+      state via FSM transition T-01. Content stored in MinIO; metadata in PostgreSQL.
+    - **Phase 2b — AI Polish Cycle and Review Setup:** Iterative AI quality review cycles;
+      Allowed User configuration (Restricted Artifacts); Reviewer assignment; approval policy
+      configuration; submission for human review via T-02 (Artifact → `In Review`).
+
+    **Component Boundary:** This API ends at T-02. The human review cycle (Phases 3–5)
+    is covered by the full Artifact & Review API (ALS-RP1-10006-APIDOC).
+
+    **Related Documents:**
+    - ALS-RP1-00005-DATA — Data Model (DDL; authoritative column names)
+    - ALS-RP1-11001-REQ — Artifact Creation Update Requirements
+    - ALS-RP1-11003-SDD — Artifact Creation Update State Machine Specification
+    - ALS-RP1-11004-SDD — Artifact Creation Update Decision Tables
+    - ALS-RP1-11005-SDD — Artifact Creation Update Operation Contracts
+    - ALS-RP1-90011-STD — Activity Specification Standard for Code Generation
+
+    **Authentication:** All endpoints require a valid JWT issued by Keycloak.
+    JWT is validated locally via cached JWKS (15-min TTL). `tenant_id` and
+    `actor_category` claims are extracted from the JWT for row-level security.
+
+    **Versioning:** All paths are prefixed with `/v1/`.
+
+    **Idempotency:** State-mutating POST/PUT operations that trigger FSM transitions
+    accept an `X-Idempotency-Key` header (UUID). The server caches the response for
+    24 hours and returns the cached response for duplicate requests.
+
+    **Tenant Isolation:** Every query includes a `tenant_id` predicate enforced by
+    PostgreSQL row-level security. Cross-tenant access is impossible at the DB layer.
+  version: 1.0.0
+  contact:
+    name: Alongside Engineering
+
+servers:
+  - url: https://api.alongside.app/v1
+    description: Production
+  - url: https://api-staging.alongside.app/v1
+    description: Staging
+  - url: https://localhost:8443/v1
+    description: Local development (Docker Compose)
+
+tags:
+  - name: Workflows
+    description: >
+      Workflow triggering (Phase 1). Initiator selects a Release Package,
+      configures artifact parameters, and triggers execution. Creates a
+      `release_package_execution` record and defers artifact content
+      generation to the AI Teammate (Phase 2 / OP-04).
+  - name: Artifacts
+    description: >
+      Artifact metadata management for Draft-state Artifacts (Phases 1–2b).
+      Covers sensitivity classification, Owner assignment, and read operations.
+  - name: AIPolishCycle
+    description: >
+      AI pre-review quality cycle (Phase 2b). Governs `ai_polish_cycle`,
+      `ai_review_sheet`, and `ai_review_sheet_comment` entities. At least one
+      completed cycle is required before T-02 (submit for review) may fire
+      (INV-C8). Operations: OP-05a (create), OP-05b (submit AI sheet),
+      OP-05c (complete cycle), OP-06 (Owner comment decision), OP-07 (AI revision).
+  - name: ReviewSetup
+    description: >
+      Review configuration operations performed on Draft Artifacts prior to
+      T-02 (Phase 2b). Covers Allowed User assignment (Restricted Artifacts),
+      Reviewer staging, approval policy configuration, and submission for review.
+      Operations: OP-08, OP-09, OP-10, OP-11.
+
+security:
+  - bearerAuth: []
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    ArtifactId:
+      name: artifact_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    CycleId:
+      name: cycle_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: AI Polish Cycle identifier (`ai_polish_cycle.cycle_id`)
+
+    CommentId:
+      name: comment_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: AI Review Sheet Comment identifier (`ai_review_sheet_comment.comment_id`)
+
+    IdempotencyKey:
+      name: X-Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        format: uuid
+      description: Client-generated UUID for idempotent mutation requests. Cached 24h.
+
+  schemas:
+
+    # ── Enumerations ──────────────────────────────────────────────────────────
+
+    SensitivityClassification:
+      type: string
+      enum: [Public, Internal, Confidential, Restricted]
+      description: |
+        Maps to `artifact.sensitivity_classification` CHECK constraint.
+        Resolved at creation via 4-level cascade (DT-Sens — ALS-RP1-11004-SDD).
+        Default (platform fallback): Internal.
+
+    LifecycleState:
+      type: string
+      enum: [Draft, "In Review", "Consistency Review", Approved, Archived]
+      description: |
+        Maps to `artifact.lifecycle_state` CHECK constraint.
+        Within this component, only `Draft` (entry) and `In Review` (exit, T-02) are relevant.
+
+    ApprovalPolicy:
+      type: string
+      enum: [Unanimous, Majority]
+      description: |
+        Maps to `review.approval_policy`. Staged on `artifact.staged_approval_policy`
+        during Phase 2b; committed to `review.approval_policy` atomically on T-02.
+        Default: Unanimous (REQ-REV-021).
+
+    AICommentDecision:
+      type: string
+      enum: [Accepted, Rejected]
+      description: |
+        Maps to `ai_review_sheet_comment.decision`. Binary Owner decision.
+        Immutable once set (INV-C4).
+
+    AIPolishCycleStatus:
+      type: string
+      enum: [Active, "Awaiting Owner Review", Completed]
+      description: Maps to `ai_polish_cycle.status` CHECK constraint.
+
+    AIPolishCycleNextAction:
+      type: string
+      enum: [proceed_to_human_review, request_another_cycle]
+      description: >
+        Owner choice at end of cycle (DT-POL — ALS-RP1-11004-SDD).
+        `proceed_to_human_review` → APC-04 (cycle Completed; review setup follows).
+        `request_another_cycle` → APC-05 (cycle Completed; new cycle created immediately).
+
+    # ── Core domain objects ────────────────────────────────────────────────────
+
+    Artifact:
+      type: object
+      description: |
+        Maps to the `artifact` table (ALS-RP1-00005-DATA).
+        `release_package_id` is mandatory (NOT NULL) — every Artifact must belong to a
+        Release Package in Draft or In Progress status at creation time (REQ-ART-007, INV-C5).
+        Content is stored in MinIO; `content_object_key` is the reference.
+      required:
+        - artifact_id
+        - tenant_id
+        - department_id
+        - release_package_id
+        - lifecycle_state
+        - sensitivity_classification
+        - title
+        - content_object_key
+        - created_date
+        - updated_date
+      properties:
+        artifact_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        department_id:
+          type: string
+          format: uuid
+        release_package_id:
+          type: string
+          format: uuid
+          description: >
+            Mandatory. References the Release Package this Artifact belongs to.
+            Must be in Draft or In Progress status at creation time (INV-C5).
+        initiator_id:
+          type: string
+          format: uuid
+        ai_teammate_id:
+          type: string
+          format: uuid
+          nullable: true
+        artifact_template_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          maxLength: 500
+          description: >
+            Format: `<PRODUCT_ID>-<RP_ID>-<ARTIFACT_ID>-<TYPE> - <TITLE>`
+            Example: `ALS-RP1-00015-REQ - Alongside Artifact Requirements`
+        content_object_key:
+          type: string
+          maxLength: 500
+          description: MinIO object storage key. Content is never stored in PostgreSQL.
+        content_preview:
+          type: string
+          maxLength: 500
+          nullable: true
+          description: Up to 500-character preview for list/search display.
+        lifecycle_state:
+          $ref: '#/components/schemas/LifecycleState'
+        sensitivity_classification:
+          $ref: '#/components/schemas/SensitivityClassification'
+        staged_approval_policy:
+          $ref: '#/components/schemas/ApprovalPolicy'
+          nullable: true
+          description: >
+            Approval policy staged by OP-10. Committed to review.approval_policy
+            atomically on T-02. Null until OP-10 is called.
+        created_date:
+          type: string
+          format: date-time
+        updated_date:
+          type: string
+          format: date-time
+        submitted_for_review_date:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set when T-02 fires. Null while Artifact is in Draft state.
+
+    ArtifactVersion:
+      type: object
+      description: Maps to the `artifact_version` table. Immutable once created.
+      required:
+        - version_id
+        - artifact_id
+        - version_number
+        - content_object_key
+        - is_current
+        - created_date
+      properties:
+        version_id:
+          type: string
+          format: uuid
+        artifact_id:
+          type: string
+          format: uuid
+        version_number:
+          type: integer
+          minimum: 1
+          description: Monotonically increasing from 1. No gaps permitted.
+        content_object_key:
+          type: string
+          maxLength: 500
+        change_summary:
+          type: string
+          nullable: true
+          description: One-line summary. Auto-generated by AI Teammate if not provided.
+        is_current:
+          type: boolean
+          description: Exactly one version per Artifact has is_current=true (INV-C2).
+        creator_actor_category:
+          type: string
+          enum: [User, "Department Lead", "AI Teammate", System]
+        creator_persona_role:
+          type: string
+          nullable: true
+        consistency_report_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Set when version created as part of a consistency correction.
+        created_date:
+          type: string
+          format: date-time
+
+    AIPolishCycle:
+      type: object
+      description: |
+        Maps to the `ai_polish_cycle` table. At most one cycle per Artifact
+        may be Active or Awaiting Owner Review at a time (INV-C3).
+        At least one Completed cycle is required before T-02 (INV-C8).
+      required:
+        - cycle_id
+        - artifact_id
+        - ai_teammate_id
+        - cycle_number
+        - status
+        - created_at
+      properties:
+        cycle_id:
+          type: string
+          format: uuid
+        artifact_id:
+          type: string
+          format: uuid
+        ai_teammate_id:
+          type: string
+          format: uuid
+        cycle_number:
+          type: integer
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/AIPolishCycleStatus'
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    AIReviewSheet:
+      type: object
+      description: |
+        Maps to the `ai_review_sheet` table. Submitted atomically with APC-02.
+        Immutable once submitted (is_submitted=true). Not included in the human
+        Review Package (REQ-POL-007).
+      required:
+        - ai_review_sheet_id
+        - ai_polish_cycle_id
+        - artifact_id
+        - ai_teammate_id
+        - is_submitted
+        - created_date
+      properties:
+        ai_review_sheet_id:
+          type: string
+          format: uuid
+        ai_polish_cycle_id:
+          type: string
+          format: uuid
+        artifact_id:
+          type: string
+          format: uuid
+        ai_teammate_id:
+          type: string
+          format: uuid
+        is_submitted:
+          type: boolean
+        submitted_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_date:
+          type: string
+          format: date-time
+
+    AIReviewSheetComment:
+      type: object
+      description: |
+        Maps to the `ai_review_sheet_comment` table. Created by AI Teammate
+        during APC-01→APC-02. `decision` set by Owner via OP-06.
+        Immutable once decision is set (INV-C4, AC-04).
+      required:
+        - comment_id
+        - ai_review_sheet_id
+        - sequence_number
+        - comment_text
+        - created_at
+      properties:
+        comment_id:
+          type: string
+          format: uuid
+        ai_review_sheet_id:
+          type: string
+          format: uuid
+        sequence_number:
+          type: integer
+          minimum: 1
+        location_reference:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: Optional pointer to a section or location within the Artifact.
+        comment_text:
+          type: string
+          description: Improvement suggestion text.
+        decision:
+          $ref: '#/components/schemas/AICommentDecision'
+          nullable: true
+          description: Null until Owner records Accept/Reject via OP-06.
+        decided_by_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        decided_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    ArtifactConfig:
+      type: object
+      description: Per-Artifact configuration supplied in OP-01 (Trigger Workflow).
+      required:
+        - artifact_template_id
+        - owner_user_ids
+      properties:
+        artifact_template_id:
+          type: string
+          format: uuid
+          description: Must reference an active artifact_template.
+        sensitivity_classification:
+          $ref: '#/components/schemas/SensitivityClassification'
+          nullable: true
+          description: >
+            Optional. If absent, resolved via DT-Sens cascade:
+            blueprint_step default → artifact_template default → platform default (Internal).
+        owner_user_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          minItems: 1
+          description: >
+            At least one Owner per Artifact. Each must pass DT-01 eligibility
+            for the resolved sensitivity_classification.
+
+    # ── Error response ────────────────────────────────────────────────────────
+
+    ErrorResponse:
+      type: object
+      required: [error_code, message]
+      properties:
+        error_code:
+          type: string
+          description: Machine-readable error code (e.g. INVALID_LIFECYCLE_STATE).
+        message:
+          type: string
+          description: Human-readable description of the error.
+        offending_field:
+          type: string
+          nullable: true
+          description: Field name or ID that caused the failure, if applicable.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PATHS
+# ─────────────────────────────────────────────────────────────────────────────
+
+paths:
+
+  # ── Phase 1: Workflow Triggering ─────────────────────────────────────────
+
+  /workflows/trigger:
+    post:
+      operationId: triggerWorkflow
+      summary: Trigger Workflow (OP-01)
+      description: |
+        Phase 1. Initiator selects a Release Package and triggers a workflow execution.
+        Resolves sensitivity classification via DT-Sens cascade and validates Owner eligibility
+        via DT-01. Creates a `release_package_execution` record (status=Running). If the
+        Release Package is in Draft status it is transitioned to In Progress inline (RP-02).
+        Artifact content generation is deferred to the AI Teammate (Phase 2 / OP-04).
+
+        **FSM:** None (pre-artifact). Initiates `release_package_execution`.
+        **Actor:** Initiator (User or Department Lead).
+      tags: [Workflows]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [blueprint_step_id, release_package_id, artifact_configs]
+              properties:
+                blueprint_step_id:
+                  type: string
+                  format: uuid
+                  description: Must reference an active blueprint_step.
+                release_package_id:
+                  type: string
+                  format: uuid
+                  description: Must be in Draft or In Progress status. Mandatory (INV-C5).
+                artifact_configs:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ArtifactConfig'
+                  minItems: 1
+                  description: >
+                    One entry per Artifact the workflow will produce.
+                    sensitivity_classification is optional — resolved via DT-Sens cascade.
+      responses:
+        '202':
+          description: Workflow execution started. Artifact creation in progress (async).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  execution_id:
+                    type: string
+                    format: uuid
+                    description: Identifier of the created `release_package_execution`.
+                  release_package_id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [Running]
+        '404':
+          description: blueprint_step_id or release_package_id not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Guard condition failure (see error_code for details).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                step_inactive:
+                  value: { error_code: STEP_INACTIVE, message: "blueprint_step is not Active" }
+                release_package_not_active:
+                  value: { error_code: RELEASE_PACKAGE_NOT_ACTIVE, message: "Release Package must be Draft or In Progress" }
+                owner_not_eligible:
+                  value: { error_code: OWNER_NOT_ELIGIBLE, message: "Owner does not meet DT-01 eligibility", offending_field: "owner_user_id" }
+                invalid_sensitivity:
+                  value: { error_code: INVALID_SENSITIVITY, message: "Unrecognized sensitivity_classification value" }
+        '403':
+          description: Actor not authorized (not Initiator, or tenant mismatch).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  # ── Phase 1/2: Artifact metadata ─────────────────────────────────────────
+
+  /artifacts/{artifact_id}:
+    get:
+      operationId: getArtifact
+      summary: Get Artifact metadata
+      description: |
+        Retrieves metadata for an Artifact. Content retrieval requires a separate
+        pre-signed URL request. Access is governed by sensitivity_classification and
+        actor scope (DT-08).
+
+        **Actor:** Initiator, Owner, Department Lead (same dept), Administrator.
+      tags: [Artifacts]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      responses:
+        '200':
+          description: Artifact metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '404':
+          description: Artifact not found or access denied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/content-url:
+    post:
+      operationId: getArtifactContentUrl
+      summary: Get pre-signed content URL
+      description: |
+        Issues a time-limited pre-signed MinIO URL for retrieving the current version's
+        content. Access rights are validated against PostgreSQL metadata before the URL
+        is issued (REQ-STR-009, REQ-STR-010). The URL expires after the configured TTL
+        (default: 15 minutes).
+
+        **Actor:** Owner, Department Lead (same dept).
+      tags: [Artifacts]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      responses:
+        '200':
+          description: Pre-signed URL issued.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                    description: Time-limited pre-signed URL for content retrieval.
+                  expires_at:
+                    type: string
+                    format: date-time
+        '403':
+          description: Access denied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Artifact not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/sensitivity:
+    patch:
+      operationId: setArtifactSensitivity
+      summary: Set Sensitivity Classification (OP-02)
+      description: |
+        Sets or updates the sensitivity_classification of a Draft Artifact.
+        Typically applied as part of OP-01 but exposed standalone for post-creation
+        reclassification. Downgrading requires a mandatory justification (REQ-ART-022).
+
+        **FSM guard:** Artifact must be in `Draft` state.
+        **Actor:** Initiator (for own workflow execution) or Department Lead (same dept).
+      tags: [Artifacts]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sensitivity_classification]
+              properties:
+                sensitivity_classification:
+                  $ref: '#/components/schemas/SensitivityClassification'
+                justification:
+                  type: string
+                  nullable: true
+                  description: Mandatory when downgrading classification (REQ-ART-022).
+      responses:
+        '200':
+          description: Sensitivity classification updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '409':
+          description: Artifact not in Draft state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Guard failure (invalid value or missing justification for downgrade).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Actor not authorized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/owners:
+    put:
+      operationId: assignOwners
+      summary: Assign Owner(s) (OP-03)
+      description: |
+        Replaces the Owner list for a Draft Artifact. Each Owner must pass DT-01
+        eligibility for the Artifact's resolved sensitivity_classification. This
+        operation replaces the entire list atomically.
+
+        **FSM guard:** Artifact must be in `Draft` state.
+        **Actor:** Initiator (for own workflow execution).
+      tags: [Artifacts]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner_user_ids]
+              properties:
+                owner_user_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  minItems: 1
+                  description: Complete replacement list. At least one Owner required.
+      responses:
+        '200':
+          description: Owners updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '409':
+          description: Artifact not in Draft state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: One or more Owners fail DT-01 eligibility.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Actor not authorized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/versions:
+    get:
+      operationId: listArtifactVersions
+      summary: List Artifact version history
+      description: |
+        Returns all versions of an Artifact in ascending version_number order.
+        Access restricted to Initiator, Owner, and Department Leads of the Artifact's
+        Department (REQ-VER-014).
+
+        **Actor:** Initiator, Owner, Department Lead (same dept).
+      tags: [Artifacts]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      responses:
+        '200':
+          description: Version history.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ArtifactVersion'
+        '403':
+          description: Access denied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Artifact not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  # ── Phase 2b: AI Polish Cycle ──────────────────────────────────────────────
+
+  /artifacts/{artifact_id}/ai-polish-cycles:
+    post:
+      operationId: createAIPolishCycle
+      summary: Create AI Polish Cycle (OP-05a)
+      description: |
+        Initiates a new AI Polish Cycle for a Draft Artifact (FSM APC-01). At most one
+        cycle may be Active or Awaiting Owner Review at a time (INV-C3). The AI Teammate
+        assigned to the cycle evaluates the artifact content and submits comments via
+        OP-05b. The system-level AI Review Sheet creation (ARS-01) is implicit and occurs
+        within the AI Teammate's execution context after this call.
+
+        **FSM:** APC-01 (— → Active).
+        **Actor:** Owner (triggers creation; AI Teammate performs the work).
+      tags: [AIPolishCycle]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ai_teammate_id]
+              properties:
+                ai_teammate_id:
+                  type: string
+                  format: uuid
+                  description: AI Teammate to perform this cycle's review.
+      responses:
+        '201':
+          description: AI Polish Cycle created (status=Active).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIPolishCycle'
+        '409':
+          description: Artifact not in Draft state, or a cycle is already in progress (INV-C3).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Actor not authorized (not Owner).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    get:
+      operationId: listAIPolishCycles
+      summary: List AI Polish Cycles for an Artifact
+      description: Returns all AI Polish Cycles for an Artifact in cycle_number order.
+      tags: [AIPolishCycle]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      responses:
+        '200':
+          description: List of AI Polish Cycles.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AIPolishCycle'
+        '404':
+          description: Artifact not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/ai-polish-cycles/{cycle_id}/ai-review-sheet:
+    post:
+      operationId: submitAIReviewSheet
+      summary: Submit AI Review Sheet (OP-05b)
+      description: |
+        AI Teammate submits the AI Review Sheet for a cycle in Active status (FSM APC-02,
+        ARS-02). All comments become immutable. The cycle transitions to
+        `Awaiting Owner Review`. Owner must then call OP-06 for each comment.
+
+        **FSM:** APC-02 (Active → Awaiting Owner Review); ARS-02 (Open → Submitted).
+        **Actor:** AI Teammate (system; not a human actor).
+      tags: [AIPolishCycle]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/CycleId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ai_teammate_id, comments]
+              properties:
+                ai_teammate_id:
+                  type: string
+                  format: uuid
+                comments:
+                  type: array
+                  description: Zero or more improvement comments. Empty list is valid.
+                  items:
+                    type: object
+                    required: [comment_text]
+                    properties:
+                      location_reference:
+                        type: string
+                        nullable: true
+                        maxLength: 500
+                      comment_text:
+                        type: string
+      responses:
+        '201':
+          description: AI Review Sheet submitted. Cycle now Awaiting Owner Review.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIReviewSheet'
+        '409':
+          description: Artifact not Draft or sheet already exists for this cycle.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Cycle not in Active status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Actor is not an AI Teammate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/ai-polish-cycles/{cycle_id}/comments/{comment_id}/decision:
+    patch:
+      operationId: recordAICommentDecision
+      summary: Record AI Comment Decision (OP-06)
+      description: |
+        Owner records Accept or Reject decision for an AI Review Sheet Comment (FSM AC-02 or
+        AC-03). Decision is immutable once set (INV-C4). After all comments are decided,
+        Owner calls OP-05c to complete the cycle.
+
+        **FSM:** AC-02 (Undecided → Accepted) or AC-03 (Undecided → Rejected).
+        **Actor:** Owner.
+      tags: [AIPolishCycle]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/CycleId'
+        - $ref: '#/components/parameters/CommentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  $ref: '#/components/schemas/AICommentDecision'
+      responses:
+        '200':
+          description: Decision recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIReviewSheetComment'
+        '409':
+          description: Comment decision already recorded (immutable).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Sheet not submitted or cycle not in Awaiting Owner Review state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Actor not Owner.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Comment not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/ai-polish-cycles/{cycle_id}/complete:
+    post:
+      operationId: completeAIPolishCycle
+      summary: Complete AI Polish Cycle (OP-05c)
+      description: |
+        Owner completes the current AI Polish Cycle after deciding all comments (DT-POL).
+        Two outcomes are possible via `next_action`:
+        - `proceed_to_human_review` (APC-04): cycle Completed; Owner proceeds to review setup.
+        - `request_another_cycle` (APC-05): cycle Completed; new cycle created immediately (APC-01).
+
+        **FSM:** APC-04 or APC-05 (Awaiting Owner Review → Completed).
+        **Actor:** Owner.
+      tags: [AIPolishCycle]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/CycleId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [next_action]
+              properties:
+                next_action:
+                  $ref: '#/components/schemas/AIPolishCycleNextAction'
+      responses:
+        '200':
+          description: Cycle completed. If next_action=request_another_cycle, new cycle returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  completed_cycle:
+                    $ref: '#/components/schemas/AIPolishCycle'
+                  new_cycle:
+                    $ref: '#/components/schemas/AIPolishCycle'
+                    nullable: true
+                    description: Present only when next_action=request_another_cycle.
+        '409':
+          description: Artifact not in Draft state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Cycle not Awaiting Owner Review, or undecided comments remain.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Actor not Owner.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/ai-polish-cycles/{cycle_id}/revise:
+    post:
+      operationId: reviseArtifactFromAIComments
+      summary: Revise Artifact from Accepted AI Comments (OP-07)
+      description: |
+        AI Teammate produces a revised Draft version incorporating all Accepted comments.
+        Creates a new artifact_version (N+1, is_current=true). Called by the AI Teammate
+        execution engine after all comment decisions are recorded and at least one is Accepted.
+
+        **Actor:** AI Teammate (system; not a human actor).
+      tags: [AIPolishCycle]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/CycleId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ai_teammate_id, new_content_object_key]
+              properties:
+                ai_teammate_id:
+                  type: string
+                  format: uuid
+                new_content_object_key:
+                  type: string
+                  maxLength: 500
+                  description: MinIO key for the revised content.
+                change_summary:
+                  type: string
+                  nullable: true
+                  description: >
+                    One-line change summary. If absent, AI Teammate auto-generates
+                    by comparing new version against previous (REQ-VER-008).
+      responses:
+        '201':
+          description: New artifact_version created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactVersion'
+        '409':
+          description: Artifact not in Draft state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: No Accepted comments, or undecided comments remain.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Actor is not an AI Teammate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  # ── Phase 2b: Review Setup ────────────────────────────────────────────────
+
+  /artifacts/{artifact_id}/allowed-users:
+    put:
+      operationId: setAllowedUsers
+      summary: Set Allowed Users (OP-08)
+      description: |
+        For Restricted Artifacts only. Defines the complete list of individuals who may
+        access this Artifact. Replaces any existing list atomically. The Owner must also
+        hold the Department Lead designation to perform this operation. All designated
+        Reviewers must be present in this list before T-02 may fire (REQ-PERS-004a).
+
+        **FSM guard:** Artifact must be Restricted + Draft.
+        **Actor:** Owner (must be Department Lead for Artifact's Department).
+      tags: [ReviewSetup]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [allowed_user_ids]
+              properties:
+                allowed_user_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  description: Complete replacement list of users allowed to access this Restricted Artifact.
+      responses:
+        '200':
+          description: Allowed users updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artifact_id:
+                    type: string
+                    format: uuid
+                  allowed_user_count:
+                    type: integer
+                  allowed_user_ids:
+                    type: array
+                    items:
+                      type: string
+                      format: uuid
+        '409':
+          description: Artifact not in Draft state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Artifact is not Restricted, or a user ID is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Actor is not Owner + Department Lead.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/reviewers:
+    put:
+      operationId: assignReviewers
+      summary: Assign Reviewers (OP-09)
+      description: |
+        Stages the Reviewer list for a Draft Artifact. Validates each Reviewer via DT-02.
+        For Restricted Artifacts, each Reviewer must be in the Allowed Users list. Owner
+        cannot be a Reviewer (INV-C6). Staged reviewers are committed atomically to
+        `artifact_reviewer` when T-02 fires (OP-11). Calling this operation again replaces
+        the entire staged list.
+
+        **FSM guard:** Artifact must be in `Draft` state.
+        **Actor:** Owner.
+      tags: [ReviewSetup]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reviewer_user_ids]
+              properties:
+                reviewer_user_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  minItems: 1
+                  description: >
+                    Complete replacement list. At least one Reviewer required.
+                    Each must pass DT-02 eligibility.
+      responses:
+        '200':
+          description: Reviewers staged successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artifact_id:
+                    type: string
+                    format: uuid
+                  staged_reviewer_count:
+                    type: integer
+                  staged_reviewer_ids:
+                    type: array
+                    items:
+                      type: string
+                      format: uuid
+        '409':
+          description: Artifact not in Draft state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Eligibility failure. error_code identifies the specific rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                reviewer_not_eligible:
+                  value: { error_code: REVIEWER_NOT_ELIGIBLE, message: "Reviewer does not meet DT-02 eligibility", offending_field: "reviewer_user_id" }
+                reviewer_not_in_allowed_users:
+                  value: { error_code: REVIEWER_NOT_IN_ALLOWED_USERS, message: "Restricted: reviewer not in allowed_users list", offending_field: "reviewer_user_id" }
+                owner_cannot_be_reviewer:
+                  value: { error_code: OWNER_CANNOT_BE_REVIEWER, message: "Owner cannot be designated as Reviewer" }
+                ai_cannot_be_reviewer:
+                  value: { error_code: AI_CANNOT_BE_REVIEWER, message: "AI Teammates cannot be designated as Reviewers" }
+        '403':
+          description: Actor not Owner.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/approval-policy:
+    patch:
+      operationId: configureApprovalPolicy
+      summary: Configure Approval Aggregation Policy (OP-10)
+      description: |
+        Sets the approval aggregation policy for the Draft Artifact. The value is staged on
+        `artifact.staged_approval_policy` and committed to `review.approval_policy` atomically
+        when T-02 fires. Default is `Unanimous` (REQ-REV-021).
+
+        **FSM guard:** Artifact must be in `Draft` state.
+        **Actor:** Owner.
+      tags: [ReviewSetup]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approval_policy]
+              properties:
+                approval_policy:
+                  $ref: '#/components/schemas/ApprovalPolicy'
+      responses:
+        '200':
+          description: Approval policy staged.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artifact_id:
+                    type: string
+                    format: uuid
+                  staged_approval_policy:
+                    $ref: '#/components/schemas/ApprovalPolicy'
+        '409':
+          description: Artifact not in Draft state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unrecognized approval_policy value.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Actor not Owner.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/submit-for-review:
+    post:
+      operationId: submitArtifactForReview
+      summary: Submit Artifact for Review (OP-11)
+      description: |
+        Transitions the Artifact from `Draft` to `In Review` state (FSM T-02). This is the
+        **component boundary** — all subsequent operations are governed by the Artifact Review
+        and Approval component (Phases 3–5).
+
+        Pre-conditions checked atomically (INV-C8, INV-C9):
+        - At least one `ai_polish_cycle` with status=Completed exists.
+        - `artifact.staged_approval_policy` is non-null.
+        - At least one staged Reviewer exists.
+        - All staged Reviewers pass DT-02 eligibility.
+        - Restricted: all staged Reviewers are in allowed_users.
+        - Owner is not in the staged Reviewer list (INV-C6).
+        - Owner passes DT-01 for the Artifact's sensitivity_classification.
+
+        On success, atomically:
+        - Artifact transitions to `In Review`.
+        - `review` record created (status=Open).
+        - `artifact_reviewer` records committed from staged reviewers.
+        - `review_sheet` created per Reviewer (is_submitted=false).
+        - Staged reviewer and staged policy cleared.
+        - Kafka event emitted: `artifact.submitted_for_review`.
+
+        **FSM:** T-02 (Draft → In Review); R-01; RS-01.
+        **Actor:** Owner.
+      tags: [ReviewSetup]
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Artifact submitted for review. Returns updated Artifact metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artifact:
+                    $ref: '#/components/schemas/Artifact'
+                  review_id:
+                    type: string
+                    format: uuid
+                    description: Identifier of the created Review record.
+                  reviewer_ids:
+                    type: array
+                    items:
+                      type: string
+                      format: uuid
+                  approval_policy:
+                    $ref: '#/components/schemas/ApprovalPolicy'
+        '409':
+          description: Artifact not in Draft state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Guard condition failure. See error_code for details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                ai_polish_cycle_required:
+                  value: { error_code: AI_POLISH_CYCLE_REQUIRED, message: "At least one completed AI Polish Cycle is required before submission" }
+                approval_policy_required:
+                  value: { error_code: APPROVAL_POLICY_REQUIRED, message: "Approval policy must be configured before submission" }
+                reviewer_required:
+                  value: { error_code: REVIEWER_REQUIRED, message: "At least one Reviewer must be staged before submission" }
+                reviewer_not_eligible:
+                  value: { error_code: REVIEWER_NOT_ELIGIBLE, message: "Staged Reviewer does not meet DT-02 eligibility", offending_field: "reviewer_user_id" }
+        '403':
+          description: Actor not Owner, or Owner not eligible for Artifact's sensitivity classification.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'

@@ -1,0 +1,76 @@
+openapi: 3.1.0
+info:
+  title: AI Teammate Service
+  description: |
+    AI Teammate role catalog, teammate instantiation, LLM execution engine,
+    Prompt Wizard, and AI Team assembly.
+  version: 0.1.0-draft
+  contact:
+    name: Alongside Engineering
+
+servers:
+  - url: https://localhost/api/v1
+    description: Docker Compose (dev)
+
+tags:
+  - name: Roles
+    description: AI Teammate role blueprints
+  - name: Teammates
+    description: AI Teammate instances
+  - name: Execution
+    description: LLM execution engine
+
+paths:
+  /ai/roles:
+    get:
+      summary: List AI Teammate roles
+      description: Not yet implemented.
+      operationId: listRoles
+      tags: [Roles]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /ai/teammates:
+    post:
+      summary: Instantiate AI Teammate from role
+      description: Not yet implemented.
+      operationId: createTeammate
+      tags: [Teammates]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /ai/teammates/{teammateId}:
+    get:
+      summary: Get AI Teammate
+      description: Not yet implemented.
+      operationId: getTeammate
+      tags: [Teammates]
+      parameters:
+        - name: teammateId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /ai/teammates/{teammateId}/execute:
+    post:
+      summary: Execute task via AI Teammate
+      description: Not yet implemented.
+      operationId: executeTask
+      tags: [Execution]
+      parameters:
+        - name: teammateId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented

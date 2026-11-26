@@ -1,0 +1,79 @@
+openapi: 3.1.0
+info:
+  title: Tenant & Department Service
+  description: |
+    Tenant lifecycle management, department hierarchy, onboarding, and tenant isolation scans.
+  version: 0.1.0-draft
+  contact:
+    name: Alongside Engineering
+
+servers:
+  - url: https://localhost/api/v1
+    description: Docker Compose (dev)
+
+tags:
+  - name: Tenants
+    description: Tenant provisioning and management
+  - name: Departments
+    description: Department hierarchy within a tenant
+
+paths:
+  /tenants:
+    post:
+      summary: Create tenant
+      description: Not yet implemented.
+      operationId: createTenant
+      tags: [Tenants]
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /tenants/{tenantId}:
+    get:
+      summary: Get tenant
+      description: Not yet implemented.
+      operationId: getTenant
+      tags: [Tenants]
+      parameters:
+        - name: tenantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+  /tenants/{tenantId}/departments:
+    get:
+      summary: List departments
+      description: Not yet implemented.
+      operationId: listDepartments
+      tags: [Departments]
+      parameters:
+        - name: tenantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented
+
+    post:
+      summary: Create department
+      description: Not yet implemented.
+      operationId: createDepartment
+      tags: [Departments]
+      parameters:
+        - name: tenantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '501':
+          description: Not yet implemented

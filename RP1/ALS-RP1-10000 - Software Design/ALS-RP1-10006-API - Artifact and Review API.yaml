@@ -1,0 +1,2123 @@
+openapi: 3.1.0
+
+info:
+  title: Alongside — Artifact & Review API
+  description: |
+    REST API for the Artifact & Review service of the Alongside platform.
+
+    This document is **Layer 1** of the five-layer specification defined in
+    ALS-RP1-90011-STD. It is the authoritative source for field names, types,
+    and HTTP contracts. Field names used in the operation contracts
+    (ALS-RP1-10005-SDD) and FSM specification (ALS-RP1-10003-SDD) must match
+    the property names defined here exactly.
+
+    **Related Documents:**
+    - ALS-RP1-00005-DATA — Data Model (DDL; authoritative for column names)
+    - ALS-RP1-10003-SDD — Artifact State Machine Specification
+    - ALS-RP1-10004-SDD — Artifact Workflow Decision Tables
+    - ALS-RP1-10005-SDD — Artifact Workflow Operation Contracts
+    - ALS-RP1-90011-STD — Activity Specification Standard for Code Generation
+
+    **Authentication:** All endpoints require a valid JWT issued by Keycloak.
+    The JWT is validated locally via cached JWKS (15-min TTL). The `tenant_id`
+    and `actor_category` claims are extracted from the JWT and used for
+    row-level security enforcement.
+
+    **Versioning:** All paths are prefixed with `/v1/`.
+
+    **Idempotency:** State-mutating operations (POST/PUT that trigger FSM
+    transitions) accept an `X-Idempotency-Key` header (UUID). The server
+    caches the response for 24 hours and returns the cached response for
+    duplicate requests.
+  version: 1.3.3
+  contact:
+    name: Alongside Engineering
+
+servers:
+  - url: https://api.alongside.app/v1
+    description: Production
+  - url: https://api-staging.alongside.app/v1
+    description: Staging
+  - url: https://localhost:8443/v1
+    description: Local development (Docker Compose)
+
+tags:
+  - name: Artifacts
+    description: Artifact lifecycle management
+  - name: Reviews
+    description: Review cycle management
+  - name: ReviewSheets
+    description: Reviewer sheet authoring and submission
+  - name: Comments
+    description: Comment disposition and discussion
+  - name: ConsistencyCheck
+    description: >
+      Release Package Consistency Check (Phase 5). Triggered automatically when an
+      Artifact ENTERS `Consistency Review` state (T-03, T-04, T-07 — NOT post-Approved).
+      An AI Teammate analyzes all other Approved Artifacts in the same Release Package
+      for contradictions or extensions and generates a Consistency Report. If no findings,
+      the Artifact auto-transitions to Approved (T-15). If findings exist, Owners of
+      affected prior Artifacts record a decision per finding: No Action, Correct Without
+      Review (new version immediately published via T-14, per INV-15 does not re-enter CR),
+      or Correct With Review (new version enters standard review cycle). Once all findings
+      are decided the triggering Artifact transitions to Approved (T-16). Department Lead
+      may override outstanding findings via T-17 (OP-27).
+      Tables: consistency_report, consistency_report_finding
+      — ALS-RP1-00005-DATA v2.0.0. Operations: OP-23, OP-24, OP-25, OP-26, OP-27
+      (ALS-RP1-10005-SDD). FSM transitions: T-14, T-15, T-16, T-17, CR-01, CR-02, CF-01–CF-04
+      (ALS-RP1-10003-SDD).
+  - name: ReleasePackages
+    description: >
+      Release Package instance lifecycle (Phase 6). A Release Package is instantiated
+      from a Release Package Process Blueprint by a Department Lead (OP-28). It transitions
+      automatically from Draft to In Progress when the first workflow execution starts
+      (OP-29). The RP Owner marks it Complete once all required Artifacts are Approved
+      and no review or consistency activity is pending (OP-30). Archival is via OP-31
+      (normal: Complete→Archived; force: In Progress→Archived by DL; abandon: Draft→Archived).
+      Source table: release_package — ALS-RP1-00005-DATA v2.0.0.
+      Operations: OP-28–OP-31 (ALS-RP1-10005-SDD). FSM transitions: RP-01–RP-07
+      (ALS-RP1-10003-SDD §8).
+  - name: AIPolishCycle
+    description: >
+      AI pre-review quality cycle (REQ §7 — ALS-RP1-00015-REQ). Governs the
+      ai_polish_cycle, ai_review_sheet, and ai_review_sheet_comment entities
+      (ALS-RP1-00005-DATA v1.8.0). At least one completed cycle is required
+      before an artifact may be submitted for human review.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SECURITY
+# ─────────────────────────────────────────────────────────────────────────────
+
+security:
+  - bearerAuth: []
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # COMMON PARAMETERS
+  # ───────────────────────────────────────────────────────────────────────────
+
+  parameters:
+    ArtifactId:
+      name: artifact_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    ReviewId:
+      name: review_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    ReviewSheetId:
+      name: review_sheet_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    CommentId:
+      name: comment_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    PackageId:
+      name: package_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    IdempotencyKey:
+      name: X-Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        format: uuid
+      description: Client-generated UUID for idempotent mutation requests.
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # SCHEMAS
+  # ───────────────────────────────────────────────────────────────────────────
+
+  schemas:
+
+    # ── Enumerations ──────────────────────────────────────────────────────────
+
+    SensitivityClassification:
+      type: string
+      enum: [Public, Internal, Confidential, Restricted]
+      description: |
+        Maps to artifact.sensitivity_classification CHECK constraint.
+        Default is Confidential (REQ-ART-016).
+
+    LifecycleState:
+      type: string
+      enum: [Draft, "In Review", "Consistency Review", Approved, Archived]
+      description: |
+        Maps to artifact.lifecycle_state CHECK constraint (ALS-RP1-00005-DATA v2.0.0).
+        `Consistency Review` is a pre-approval gate inserted between `In Review` and `Approved`.
+        An Artifact enters this state via T-03, T-04, or T-07 and exits via T-15, T-16, or T-17.
+
+    ReleasePackageStatus:
+      type: string
+      enum: [Draft, "In Progress", Complete, Archived]
+      description: Maps to release_package.status CHECK constraint (ALS-RP1-00005-DATA v2.0.0).
+
+    ApprovalPolicy:
+      type: string
+      enum: [Unanimous, Majority]
+      description: Maps to review.approval_policy CHECK constraint.
+
+    DispositionVote:
+      type: string
+      enum: [Approved, "Request Re-Review", Rejected]
+      description: Maps to review_sheet.disposition_vote CHECK constraint.
+
+    CommentDisposition:
+      type: string
+      enum: [Accepted, Modified, Refused]
+      description: Maps to review_sheet_comment.disposition CHECK constraint.
+
+    ReviewStatus:
+      type: string
+      enum: [Open, Impasse, Closed]
+      description: Maps to review.status CHECK constraint.
+
+    CycleOutcome:
+      type: string
+      enum:
+        - Approved
+        - "Approved with Changes"
+        - "Request Re-Review"
+        - Rejected
+        - "DL Override Approved"
+        - "DL Override Archived"
+      description: Maps to review_package.cycle_outcome CHECK constraint.
+
+    # ── Core domain objects ────────────────────────────────────────────────────
+
+    Artifact:
+      type: object
+      description: |
+        Maps to the `artifact` table (ALS-RP1-00005-DATA v2.0.0).
+        Content is stored in MinIO; content_object_key is the reference.
+        `release_package_id` is mandatory (NOT NULL) — every Artifact must belong to a
+        Release Package. Creation without a valid `release_package_id` referencing a
+        Release Package in Draft or In Progress status is rejected (REQ-ART-007, INV-13).
+      required:
+        - artifact_id
+        - tenant_id
+        - department_id
+        - release_package_id
+        - lifecycle_state
+        - sensitivity_classification
+        - title
+        - content_object_key
+        - created_date
+        - updated_date
+      properties:
+        artifact_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        department_id:
+          type: string
+          format: uuid
+        release_package_id:
+          type: string
+          format: uuid
+          description: >
+            Mandatory. References the Release Package this Artifact belongs to.
+            The Release Package must be in Draft or In Progress status at the time
+            of artifact creation (INV-13, REQ-ART-007).
+        initiator_id:
+          type: string
+          format: uuid
+        ai_teammate_id:
+          type: string
+          format: uuid
+          nullable: true
+        artifact_template_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          maxLength: 500
+        content_object_key:
+          type: string
+          maxLength: 500
+          description: MinIO object storage key. Content is never stored in PostgreSQL.
+        content_preview:
+          type: string
+          maxLength: 500
+          nullable: true
+        lifecycle_state:
+          $ref: '#/components/schemas/LifecycleState'
+        sensitivity_classification:
+          $ref: '#/components/schemas/SensitivityClassification'
+        review_package_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: FK to most recently completed review_package.
+        created_date:
+          type: string
+          format: date-time
+        updated_date:
+          type: string
+          format: date-time
+        submitted_for_review_date:
+          type: string
+          format: date-time
+          nullable: true
+        approved_date:
+          type: string
+          format: date-time
+          nullable: true
+        archived_date:
+          type: string
+          format: date-time
+          nullable: true
+
+    Review:
+      type: object
+      description: Maps to the `review` table.
+      required:
+        - review_id
+        - artifact_id
+        - artifact_version_number
+        - owner_user_id
+        - approval_policy
+        - status
+        - created_date
+      properties:
+        review_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        artifact_id:
+          type: string
+          format: uuid
+        artifact_version_number:
+          type: integer
+          minimum: 1
+        owner_user_id:
+          type: string
+          format: uuid
+        approval_policy:
+          $ref: '#/components/schemas/ApprovalPolicy'
+        status:
+          $ref: '#/components/schemas/ReviewStatus'
+        created_date:
+          type: string
+          format: date-time
+        closed_date:
+          type: string
+          format: date-time
+          nullable: true
+
+    ReviewSheet:
+      type: object
+      description: Maps to the `review_sheet` table.
+      required:
+        - review_sheet_id
+        - review_id
+        - reviewer_user_id
+        - artifact_under_review_id
+        - artifact_version_under_review
+        - is_submitted
+        - created_date
+      properties:
+        review_sheet_id:
+          type: string
+          format: uuid
+        artifact_id:
+          type: string
+          format: uuid
+          description: The Review Sheet's own artifact identity.
+        review_id:
+          type: string
+          format: uuid
+        reviewer_user_id:
+          type: string
+          format: uuid
+        artifact_under_review_id:
+          type: string
+          format: uuid
+        artifact_version_under_review:
+          type: integer
+          minimum: 1
+        disposition_vote:
+          $ref: '#/components/schemas/DispositionVote'
+          nullable: true
+        is_submitted:
+          type: boolean
+        submitted_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_date:
+          type: string
+          format: date-time
+        updated_date:
+          type: string
+          format: date-time
+
+    ReviewSheetComment:
+      type: object
+      description: Maps to the `review_sheet_comment` table.
+      required:
+        - comment_id
+        - review_sheet_id
+        - sequence_number
+        - comment_text
+        - has_conflict
+        - created_date
+      properties:
+        comment_id:
+          type: string
+          format: uuid
+        review_sheet_id:
+          type: string
+          format: uuid
+        sequence_number:
+          type: integer
+          minimum: 1
+        location_reference:
+          type: string
+          maxLength: 500
+          nullable: true
+        comment_text:
+          type: string
+        has_conflict:
+          type: boolean
+        disposition:
+          $ref: '#/components/schemas/CommentDisposition'
+          nullable: true
+        disposition_justification:
+          type: string
+          nullable: true
+          description: Required when disposition = Refused.
+        modification_description:
+          type: string
+          nullable: true
+          description: Required when disposition = Modified.
+        disposition_set_by_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        disposition_set_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_date:
+          type: string
+          format: date-time
+
+    CommentDiscussionEntry:
+      type: object
+      description: Maps to the `comment_discussion_entry` table. Append-only; immutable once posted.
+      required:
+        - entry_id
+        - comment_id
+        - posted_by_user_id
+        - actor_category
+        - entry_text
+        - created_date
+      properties:
+        entry_id:
+          type: string
+          format: uuid
+        comment_id:
+          type: string
+          format: uuid
+        review_sheet_id:
+          type: string
+          format: uuid
+        posted_by_user_id:
+          type: string
+          format: uuid
+        actor_category:
+          type: string
+          enum: [User, "Department Lead"]
+        entry_text:
+          type: string
+        created_date:
+          type: string
+          format: date-time
+
+    ReviewPackage:
+      type: object
+      description: Maps to the `review_package` table. Immutable upon creation.
+      required:
+        - review_package_id
+        - review_id
+        - artifact_id
+        - artifact_version_number
+        - cycle_outcome
+        - archived_at
+      properties:
+        review_package_id:
+          type: string
+          format: uuid
+        review_id:
+          type: string
+          format: uuid
+        artifact_id:
+          type: string
+          format: uuid
+        artifact_version_number:
+          type: integer
+          minimum: 1
+        cycle_outcome:
+          $ref: '#/components/schemas/CycleOutcome'
+        archived_at:
+          type: string
+          format: date-time
+        created_date:
+          type: string
+          format: date-time
+
+    # ── Release Package schemas ────────────────────────────────────────────────
+
+    ReleasePackage:
+      type: object
+      description: |
+        Maps to the `release_package` table (ALS-RP1-00005-DATA v2.0.0).
+        A Release Package is instantiated from a `rp_process_blueprint` by a
+        Department Lead. It is the coherency scope for all its Artifacts: every
+        Consistency Review checks all Approved Artifacts in the same RP.
+        `release_package_id` is the mandatory FK on every `artifact` row (INV-13).
+      required:
+        - package_id
+        - blueprint_id
+        - tenant_id
+        - department_id
+        - owner_id
+        - name
+        - status
+        - created_date
+        - updated_date
+      properties:
+        package_id:
+          type: string
+          format: uuid
+        blueprint_id:
+          type: string
+          format: uuid
+          description: The Release Package Process Blueprint this instance was instantiated from.
+        tenant_id:
+          type: string
+          format: uuid
+        department_id:
+          type: string
+          format: uuid
+        owner_id:
+          type: string
+          format: uuid
+          description: >
+            The Release Package Owner — must hold the Department Lead designation
+            for this RP's department (REQ-PERS-016, REQ-PERS-017).
+        name:
+          type: string
+          maxLength: 500
+        description:
+          type: string
+          nullable: true
+        status:
+          $ref: '#/components/schemas/ReleasePackageStatus'
+        activated_date:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set when the RP transitions from Draft to In Progress (RP-02).
+        completed_date:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set when the RP Owner marks the RP Complete (RP-03).
+        created_date:
+          type: string
+          format: date-time
+        updated_date:
+          type: string
+          format: date-time
+
+    # ── Consistency Check schemas ──────────────────────────────────────────────
+
+    ConsistencyReport:
+      description: >
+        AI-generated consistency report produced when an Artifact enters `Consistency Review`
+        state (T-03, T-04, or T-07). The AI Teammate analyzes all other Approved Artifacts
+        in the same Release Package for contradictions or scope extensions. Immutable once
+        submitted. Source table: `consistency_report` (ALS-RP1-00005-DATA v2.0.0).
+      type: object
+      required:
+        - consistency_report_id
+        - tenant_id
+        - release_package_id
+        - triggering_artifact_id
+        - ai_teammate_id
+        - is_submitted
+        - finding_count
+        - created_date
+        - updated_date
+      properties:
+        consistency_report_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        release_package_id:
+          type: string
+          format: uuid
+        triggering_artifact_id:
+          type: string
+          format: uuid
+          description: >
+            The Artifact in `Consistency Review` state that triggered this consistency check.
+            This Artifact is NOT yet Approved — it enters Approved via T-15, T-16, or T-17
+            after the consistency check is resolved.
+        ai_teammate_id:
+          type: string
+          format: uuid
+        is_submitted:
+          type: boolean
+        submitted_at:
+          type: string
+          format: date-time
+          nullable: true
+        finding_count:
+          type: integer
+          minimum: 0
+          description: Total number of findings in this report.
+        created_date:
+          type: string
+          format: date-time
+        updated_date:
+          type: string
+          format: date-time
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConsistencyReportFinding'
+          description: Included when the report is fetched with findings expanded.
+
+    ConsistencyReportFinding:
+      description: >
+        One finding per prior Artifact identified as inconsistent in a Consistency
+        Report. The Owner's decision is immutable once recorded.
+        Source table: `consistency_report_finding` (ALS-RP1-00005-DATA v2.0.0).
+      type: object
+      required:
+        - finding_id
+        - consistency_report_id
+        - tenant_id
+        - prior_artifact_id
+        - sequence_number
+        - inconsistency_description
+        - created_date
+        - updated_date
+      properties:
+        finding_id:
+          type: string
+          format: uuid
+        consistency_report_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        prior_artifact_id:
+          type: string
+          format: uuid
+          description: The previously Approved Artifact found to be inconsistent.
+        sequence_number:
+          type: integer
+          minimum: 1
+          description: 1-based ordering within the report; unique per report.
+        inconsistency_description:
+          type: string
+          description: AI-generated description of the identified inconsistency.
+        owner_decision:
+          type: string
+          enum: [No Action, Correct Without Review, Correct With Review]
+          nullable: true
+          description: Null until the Owner records a decision (OP-24).
+        decided_by_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        decided_at:
+          type: string
+          format: date-time
+          nullable: true
+        correction_artifact_version_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: >
+            Non-null when a correction was applied. References the new Draft
+            artifact_version created as part of the correction.
+        created_date:
+          type: string
+          format: date-time
+        updated_date:
+          type: string
+          format: date-time
+
+    # ── AI Polish Cycle schemas ────────────────────────────────────────────────
+
+    AIPolishCycle:
+      description: >
+        Represents one AI pre-review quality cycle. Source table: `ai_polish_cycle`
+        (ALS-RP1-00005-DATA v1.8.0).
+      type: object
+      required:
+        - ai_polish_cycle_id
+        - tenant_id
+        - artifact_id
+        - ai_teammate_id
+        - cycle_number
+        - status
+        - proceeded_to_human_review
+        - created_date
+        - updated_date
+      properties:
+        ai_polish_cycle_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        artifact_id:
+          type: string
+          format: uuid
+        ai_teammate_id:
+          type: string
+          format: uuid
+        cycle_number:
+          type: integer
+          minimum: 1
+          description: 1-based counter; unique per artifact.
+        status:
+          type: string
+          enum: [Active, Awaiting Owner Review, Completed]
+        proceeded_to_human_review:
+          type: boolean
+          description: True when the Owner confirmed this cycle and submitted for human review.
+        created_date:
+          type: string
+          format: date-time
+        updated_date:
+          type: string
+          format: date-time
+
+    AIReviewSheet:
+      description: >
+        The AI Teammate's quality assessment sheet for one AI Polish Cycle.
+        Source table: `ai_review_sheet` (ALS-RP1-00005-DATA v1.8.0).
+      type: object
+      required:
+        - ai_review_sheet_id
+        - tenant_id
+        - ai_polish_cycle_id
+        - artifact_id
+        - ai_teammate_id
+        - artifact_version_number
+        - is_submitted
+        - created_date
+        - comments
+      properties:
+        ai_review_sheet_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        ai_polish_cycle_id:
+          type: string
+          format: uuid
+        artifact_id:
+          type: string
+          format: uuid
+        ai_teammate_id:
+          type: string
+          format: uuid
+        artifact_version_number:
+          type: integer
+          minimum: 1
+        is_submitted:
+          type: boolean
+        submitted_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_date:
+          type: string
+          format: date-time
+        comments:
+          type: array
+          items:
+            $ref: '#/components/schemas/AIReviewSheetComment'
+
+    AIReviewSheetComment:
+      description: >
+        One AI-generated quality comment within an AI Review Sheet.
+        Source table: `ai_review_sheet_comment` (ALS-RP1-00005-DATA v1.8.0).
+      type: object
+      required:
+        - ai_comment_id
+        - ai_review_sheet_id
+        - tenant_id
+        - sequence_number
+        - comment_text
+        - created_date
+      properties:
+        ai_comment_id:
+          type: string
+          format: uuid
+        ai_review_sheet_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        sequence_number:
+          type: integer
+          minimum: 1
+          description: 1-based ordering within the review sheet; unique per sheet.
+        location_reference:
+          type: string
+          maxLength: 500
+          nullable: true
+          description: Optional pointer to a specific section or location in the artifact.
+        comment_text:
+          type: string
+        decision:
+          type: string
+          enum: [Accepted, Rejected]
+          nullable: true
+          description: Null until the Owner records a decision (OP-06).
+        decided_by_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        decided_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_date:
+          type: string
+          format: date-time
+
+    # ── Error response ─────────────────────────────────────────────────────────
+
+    ErrorResponse:
+      type: object
+      required:
+        - error_code
+        - message
+      properties:
+        error_code:
+          type: string
+          description: Machine-readable error code (see operation contracts in ALS-RP1-10005-SDD).
+          example: INVALID_LIFECYCLE_STATE
+        message:
+          type: string
+          description: Human-readable description.
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              issue:
+                type: string
+          description: Per-field validation errors for 422 responses.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PATHS
+# ─────────────────────────────────────────────────────────────────────────────
+
+paths:
+
+  # ── Artifact lifecycle ──────────────────────────────────────────────────────
+
+  /artifacts/{artifact_id}:
+    get:
+      tags: [Artifacts]
+      operationId: getArtifact
+      summary: Get artifact metadata
+      description: |
+        Returns artifact metadata. Content body is retrieved separately from MinIO
+        using the `content_object_key`.
+        **Operation Contract:** OP-READ-01 (TODO)
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      responses:
+        '200':
+          description: Artifact metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /artifacts/{artifact_id}/sensitivity:
+    patch:
+      tags: [Artifacts]
+      operationId: setSensitivityClassification
+      summary: Set artifact sensitivity classification (OP-02)
+      description: |
+        Sets the sensitivity classification for a Draft artifact.
+        **Operation Contract:** OP-02 (ALS-RP1-10005-SDD)
+        **FSM:** Artifact T-11 (sensitivity_reclassify)
+        **Actor:** Initiator or Department Lead
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sensitivity_classification]
+              properties:
+                sensitivity_classification:
+                  $ref: '#/components/schemas/SensitivityClassification'
+      responses:
+        '200':
+          description: Classification updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /artifacts/{artifact_id}/owners:
+    post:
+      tags: [Artifacts]
+      operationId: assignOwners
+      summary: Assign owners to artifact (OP-03)
+      description: |
+        Replaces the current owner set. Eligibility validated per DT-01.
+        **Operation Contract:** OP-03 (ALS-RP1-10005-SDD)
+        **Actor:** Initiator
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner_user_ids]
+              properties:
+                owner_user_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  minItems: 1
+      responses:
+        '200':
+          description: Owners updated
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /artifacts/{artifact_id}/allowed-users:
+    put:
+      tags: [Artifacts]
+      operationId: setAllowedUsers
+      summary: Set allowed users for Restricted artifact (OP-08)
+      description: |
+        Defines the explicit access list for a Restricted artifact. Replaces any existing list.
+        Only applicable when `sensitivity_classification = Restricted`.
+        **Operation Contract:** OP-08 (ALS-RP1-10005-SDD)
+        **Actor:** Owner (must also be Department Lead)
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [allowed_user_ids]
+              properties:
+                allowed_user_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  minItems: 1
+      responses:
+        '200':
+          description: Allowed users updated
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /artifacts/{artifact_id}/reviewers:
+    post:
+      tags: [Artifacts]
+      operationId: assignReviewers
+      summary: Stage reviewers for review submission (OP-09)
+      description: |
+        Stages the reviewer list for the upcoming review cycle. Eligibility validated per DT-02.
+        Reviewers are committed to `artifact_reviewer` when OP-11 executes.
+        **Operation Contract:** OP-09 (ALS-RP1-10005-SDD)
+        **Actor:** Owner
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reviewer_user_ids]
+              properties:
+                reviewer_user_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  minItems: 1
+      responses:
+        '200':
+          description: Reviewers staged
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /artifacts/{artifact_id}/approval-policy:
+    patch:
+      tags: [Artifacts]
+      operationId: configureApprovalPolicy
+      summary: Configure approval aggregation policy (OP-10)
+      description: |
+        Sets the vote aggregation policy for the upcoming review cycle.
+        **Operation Contract:** OP-10 (ALS-RP1-10005-SDD)
+        **Actor:** Owner
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approval_policy]
+              properties:
+                approval_policy:
+                  $ref: '#/components/schemas/ApprovalPolicy'
+      responses:
+        '200':
+          description: Policy updated
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /artifacts/{artifact_id}/submit-for-review:
+    post:
+      tags: [Artifacts]
+      operationId: submitArtifactForReview
+      summary: Submit artifact for human review (OP-11)
+      description: |
+        Transitions the artifact from Draft to In Review. Creates the review cycle,
+        artifact_reviewer records, and one review_sheet per designated reviewer.
+        **Operation Contract:** OP-11 (ALS-RP1-10005-SDD)
+        **FSM:** Artifact T-02, Review R-01, ReviewSheet RS-01
+        **Actor:** Owner
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Artifact submitted; review cycle created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artifact:
+                    $ref: '#/components/schemas/Artifact'
+                  review:
+                    $ref: '#/components/schemas/Review'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /artifacts/{artifact_id}/approve:
+    post:
+      tags: [Artifacts]
+      operationId: approveArtifact
+      summary: Approve artifact as-is — enters Consistency Review (OP-20)
+      description: |
+        Approval threshold met with no Accepted/Modified comments. Transitions the Artifact
+        from `In Review` to `Consistency Review` (T-03). The Artifact is NOT yet `Approved` —
+        it exits `Consistency Review` via T-15/T-16 (automatic) or T-17 (DL override, OP-27).
+        **Operation Contract:** OP-20 (ALS-RP1-10005-SDD)
+        **FSM:** Artifact T-03 (In Review → Consistency Review)
+        **Actor:** Owner
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: >
+            Artifact entered `Consistency Review`. A Consistency Report is being generated
+            asynchronously by the AI Teammate (OP-23). Poll the artifact or subscribe to
+            `artifact.consistency_check.completed` to know when the check is done.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /artifacts/{artifact_id}/approve-with-revision:
+    post:
+      tags: [Artifacts]
+      operationId: approveArtifactWithRevision
+      summary: Approve artifact with incorporated comment revisions — enters Consistency Review (OP-21)
+      description: |
+        Incorporates Accepted and Modified comments into a new artifact version (N+1), then
+        transitions the Artifact from `In Review` to `Consistency Review` (T-04). The revised
+        content is checked for RP coherency before the Artifact becomes `Approved`.
+        **Operation Contract:** OP-21 (ALS-RP1-10005-SDD)
+        **FSM:** Artifact T-04 (In Review → Consistency Review)
+        **Actor:** Owner
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_content_object_key]
+              properties:
+                new_content_object_key:
+                  type: string
+                  description: MinIO object key for the revised content incorporating review comments.
+      responses:
+        '200':
+          description: >
+            New artifact version created; Artifact entered `Consistency Review`.
+            A Consistency Report is being generated asynchronously by the AI Teammate (OP-23).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /artifacts/{artifact_id}/consistency-review/override:
+    post:
+      tags: [Artifacts, ConsistencyCheck]
+      operationId: dlOverrideConsistencyReview
+      summary: Department Lead override of Consistency Review gate (OP-27)
+      description: |
+        Allows a Department Lead to bypass outstanding Consistency Report findings and
+        transition the Artifact directly from `Consistency Review` to `Approved` (T-17).
+
+        Distinct from the Review-phase DL override (OP-18 / `/reviews/{id}/override`).
+        The DL may not invoke this operation before the AI analysis is complete
+        (`consistency_report.is_submitted` must be true).
+
+        Outstanding findings (undecided `owner_decision`) are preserved in the database
+        for audit and compliance purposes but no longer block the artifact.
+
+        **Operation Contract:** OP-27 (ALS-RP1-10005-SDD)
+        **FSM:** Artifact T-17 (Consistency Review → Approved)
+        **REQ:** REQ-DL-008 (ALS-RP1-00019-REQ)
+        **Actor:** Department Lead (for artifact's department)
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [justification]
+              properties:
+                justification:
+                  type: string
+                  minLength: 1
+                  description: Mandatory written justification. Recorded in elevated audit event.
+      responses:
+        '200':
+          description: Consistency Review gate overridden; Artifact is now Approved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /artifacts/{artifact_id}/re-review:
+    post:
+      tags: [Artifacts]
+      operationId: initiateReReview
+      summary: Initiate a new review cycle with curated reviewers (OP-22)
+      description: |
+        Closes the current review cycle and opens a new one with only the Reviewers
+        who submitted a Re-Review vote.
+        **Operation Contract:** OP-22 (ALS-RP1-10005-SDD)
+        **FSM:** Artifact T-06
+        **Actor:** Owner
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_content_object_key, curated_reviewer_ids]
+              properties:
+                new_content_object_key:
+                  type: string
+                  description: MinIO object key for the revised artifact content.
+                curated_reviewer_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  minItems: 1
+                  description: Must be a subset of prior reviewers who voted Request Re-Review.
+      responses:
+        '201':
+          description: Re-review initiated; new review cycle created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artifact:
+                    $ref: '#/components/schemas/Artifact'
+                  review:
+                    $ref: '#/components/schemas/Review'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  # ── Reviews ─────────────────────────────────────────────────────────────────
+
+  /reviews/{review_id}:
+    get:
+      tags: [Reviews]
+      operationId: getReview
+      summary: Get review cycle details
+      parameters:
+        - $ref: '#/components/parameters/ReviewId'
+      responses:
+        '200':
+          description: Review details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Review'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /reviews/{review_id}/override:
+    post:
+      tags: [Reviews]
+      operationId: dlOverrideReview
+      summary: Department Lead override of review outcome (OP-18)
+      description: |
+        Allows a Department Lead to override the review outcome when impasse is detected
+        or at any point during an Open review cycle.
+
+        - `Approve` → Artifact transitions to `Consistency Review` (T-07), NOT directly to `Approved`.
+          The Consistency Review gate cannot be bypassed from the Review phase.
+          Use `POST /artifacts/{artifact_id}/consistency-review/override` (OP-27) to override the CR gate.
+        - `Archive` → Artifact transitions to `Archived` (T-08).
+
+        **Operation Contract:** OP-18 (ALS-RP1-10005-SDD)
+        **FSM:** Review R-04, Artifact T-07 (In Review → Consistency Review) or T-08 (In Review → Archived)
+        **Actor:** Department Lead (for artifact's department)
+      parameters:
+        - $ref: '#/components/parameters/ReviewId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [override_action, justification]
+              properties:
+                override_action:
+                  type: string
+                  enum: [Approve, Archive]
+                justification:
+                  type: string
+                  minLength: 1
+                  description: Mandatory written justification. Recorded in elevated audit event.
+      responses:
+        '200':
+          description: Override applied
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /reviews/{review_id}/evaluation:
+    get:
+      tags: [Reviews]
+      operationId: getReviewEvaluation
+      summary: Get current vote tally and threshold status (OP-17)
+      description: |
+        Returns the current vote counts, threshold evaluation per policy (DT-03/DT-04),
+        and whether all comments are disposed. Used by Owner to understand current cycle status.
+        **Operation Contract:** OP-17 (ALS-RP1-10005-SDD)
+        **Actor:** Owner, Department Lead
+      parameters:
+        - $ref: '#/components/parameters/ReviewId'
+      responses:
+        '200':
+          description: Vote evaluation result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  review_id:
+                    type: string
+                    format: uuid
+                  approval_policy:
+                    $ref: '#/components/schemas/ApprovalPolicy'
+                  total_active_reviewers:
+                    type: integer
+                  sheets_submitted:
+                    type: integer
+                  vote_counts:
+                    type: object
+                    properties:
+                      approved:
+                        type: integer
+                      request_re_review:
+                        type: integer
+                      rejected:
+                        type: integer
+                  undisposed_comments:
+                    type: integer
+                  threshold_met:
+                    type: string
+                    enum: [Approved, "Re-Review", Rejected, Impasse, Pending]
+                    nullable: true
+
+  # ── Review Sheets ────────────────────────────────────────────────────────────
+
+  /review-sheets/{review_sheet_id}:
+    get:
+      tags: [ReviewSheets]
+      operationId: getReviewSheet
+      summary: Get review sheet with comments
+      parameters:
+        - $ref: '#/components/parameters/ReviewSheetId'
+      responses:
+        '200':
+          description: Review sheet
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ReviewSheet'
+                  - type: object
+                    properties:
+                      comments:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ReviewSheetComment'
+
+  /review-sheets/{review_sheet_id}/comments:
+    post:
+      tags: [ReviewSheets]
+      operationId: addComment
+      summary: Add a comment to an open review sheet
+      description: |
+        Reviewer adds a comment to their open Review Sheet.
+        Sheet must not yet be submitted.
+        **Actor:** Reviewer (owner of the sheet)
+      parameters:
+        - $ref: '#/components/parameters/ReviewSheetId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [comment_text]
+              properties:
+                location_reference:
+                  type: string
+                  maxLength: 500
+                  nullable: true
+                comment_text:
+                  type: string
+                  minLength: 1
+      responses:
+        '201':
+          description: Comment added
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewSheetComment'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /review-sheets/{review_sheet_id}/submit:
+    post:
+      tags: [ReviewSheets]
+      operationId: submitReviewSheet
+      summary: Submit a completed review sheet (OP-12)
+      description: |
+        Locks the Review Sheet and emits disposition_vote. Comments and vote become immutable.
+        **Operation Contract:** OP-12 (ALS-RP1-10005-SDD)
+        **FSM:** ReviewSheet RS-02
+        **Actor:** Reviewer
+      parameters:
+        - $ref: '#/components/parameters/ReviewSheetId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [disposition_vote]
+              properties:
+                disposition_vote:
+                  $ref: '#/components/schemas/DispositionVote'
+      responses:
+        '200':
+          description: Review sheet submitted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewSheet'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  # ── Comment Disposition ──────────────────────────────────────────────────────
+
+  /review-sheets/{review_sheet_id}/comments/{comment_id}/disposition:
+    put:
+      tags: [Comments]
+      operationId: recordCommentDisposition
+      summary: Record disposition for a comment (OP-13, OP-16)
+      description: |
+        Records the Owner's disposition for a single comment.
+        - `Accepted`: no discussion required (OP-13).
+        - `Modified` or `Refused`: requires a prior comment discussion (OP-16, DT-07).
+        **Operation Contracts:** OP-13, OP-16 (ALS-RP1-10005-SDD)
+        **FSM:** Comment C-02, C-03, C-04
+        **Actor:** Owner
+      parameters:
+        - $ref: '#/components/parameters/ReviewSheetId'
+        - $ref: '#/components/parameters/CommentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [disposition]
+              properties:
+                disposition:
+                  $ref: '#/components/schemas/CommentDisposition'
+                modification_description:
+                  type: string
+                  description: Required when disposition = Modified.
+                  nullable: true
+                disposition_justification:
+                  type: string
+                  description: Required when disposition = Refused.
+                  nullable: true
+      responses:
+        '200':
+          description: Disposition recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewSheetComment'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /review-sheets/{review_sheet_id}/comments/{comment_id}/discussions:
+    post:
+      tags: [Comments]
+      operationId: initiateCommentDiscussion
+      summary: Initiate a discussion thread on a comment (OP-14)
+      description: |
+        Owner opens a discussion on a comment before recording Modified or Refused disposition.
+        Creates the first entry in the discussion thread.
+        **Operation Contract:** OP-14 (ALS-RP1-10005-SDD)
+        **Actor:** Owner
+      parameters:
+        - $ref: '#/components/parameters/ReviewSheetId'
+        - $ref: '#/components/parameters/CommentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entry_text]
+              properties:
+                entry_text:
+                  type: string
+                  minLength: 1
+      responses:
+        '201':
+          description: Discussion initiated; first entry created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommentDiscussionEntry'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+    get:
+      tags: [Comments]
+      operationId: listDiscussionEntries
+      summary: List all entries in a comment discussion
+      parameters:
+        - $ref: '#/components/parameters/ReviewSheetId'
+        - $ref: '#/components/parameters/CommentId'
+      responses:
+        '200':
+          description: Discussion entries in chronological order
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CommentDiscussionEntry'
+
+  /review-sheets/{review_sheet_id}/comments/{comment_id}/discussions/entries:
+    post:
+      tags: [Comments]
+      operationId: postDiscussionEntry
+      summary: Post a reply in an existing comment discussion (OP-15)
+      description: |
+        Owner or Reviewer posts a reply in an ongoing discussion thread.
+        Entries are immutable once posted (append-only).
+        **Operation Contract:** OP-15 (ALS-RP1-10005-SDD)
+        **Actor:** Owner or Reviewer (author of parent review sheet)
+      parameters:
+        - $ref: '#/components/parameters/ReviewSheetId'
+        - $ref: '#/components/parameters/CommentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entry_text]
+              properties:
+                entry_text:
+                  type: string
+                  minLength: 1
+      responses:
+        '201':
+          description: Entry posted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommentDiscussionEntry'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  # ── Consistency Check ────────────────────────────────────────────────────────
+
+  /release-packages/{package_id}/consistency-reports:
+    get:
+      tags: [ConsistencyCheck]
+      operationId: listConsistencyReports
+      summary: List consistency reports for a Release Package
+      description: |
+        Returns all Consistency Reports generated for the given Release Package,
+        ordered by `created_date` descending. Each report is triggered automatically
+        when an Artifact in the package enters `Consistency Review` state (T-03, T-04, T-07).
+        Per INV-15, T-14 does NOT generate a new report.
+        **Operation Contract:** OP-23 (ALS-RP1-10005-SDD)
+      parameters:
+        - $ref: '#/components/parameters/PackageId'
+        - name: triggering_artifact_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Filter reports by the triggering Artifact.
+        - name: is_submitted
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Filter by submission status (false = AI analysis in progress).
+      responses:
+        '200':
+          description: List of consistency reports
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConsistencyReport'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /release-packages/{package_id}/consistency-reports/{report_id}/findings/{finding_id}/decision:
+    put:
+      tags: [ConsistencyCheck]
+      operationId: recordConsistencyFindingDecision
+      summary: Owner records decision on a consistency finding (OP-24)
+      description: |
+        The Owner of the affected PRIOR Artifact (not the triggering Artifact) records
+        their decision for a single Consistency Report finding. The decision is immutable once set.
+
+        - **No Action** — prior Artifact remains as-is in Approved state.
+        - **Correct Without Review** — corrections applied; new Draft version created
+          and immediately approved via T-14 (per INV-15, does NOT re-enter Consistency Review).
+        - **Correct With Review** — corrections applied; new Draft version created;
+          Owner subsequently submits for a full review cycle (T-02).
+
+        After all findings in the report are decided, the TRIGGERING Artifact (currently
+        in `Consistency Review`) auto-transitions to `Approved` via T-16 (OP-26).
+
+        **Operation Contract:** OP-24 (ALS-RP1-10005-SDD)
+        **FSM Transitions:** CF-01, CF-02, CF-03 (ALS-RP1-10003-SDD)
+        **Downstream:** When all findings decided → T-16 triggered on triggering Artifact
+      parameters:
+        - $ref: '#/components/parameters/PackageId'
+        - name: report_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: finding_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner_decision]
+              properties:
+                owner_decision:
+                  type: string
+                  enum: [No Action, Correct Without Review, Correct With Review]
+                new_content_object_key:
+                  type: string
+                  description: >
+                    MinIO key for corrected content. Required when
+                    owner_decision is 'Correct Without Review' or 'Correct With Review'.
+                change_summary:
+                  type: string
+                  description: >
+                    Human-readable description of the correction applied.
+                    Required when owner_decision is not 'No Action'.
+      responses:
+        '200':
+          description: Decision recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsistencyReportFinding'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  # ── Release Package lifecycle ────────────────────────────────────────────────
+
+  /release-packages:
+    post:
+      tags: [ReleasePackages]
+      operationId: instantiateReleasePackage
+      summary: Instantiate a Release Package from a template (OP-28)
+      description: |
+        Creates a new Release Package in `Draft` status from a Release Package Process Blueprint.
+        The actor must be a Department Lead with an active `rp_blueprint_access` record for
+        the specified template (REQ-RPTA-002, REQ-PERS-018). The actor becomes the RP Owner.
+        **Operation Contract:** OP-28 (ALS-RP1-10005-SDD)
+        **FSM:** RP-01 (— → Draft)
+        **Actor:** Department Lead (with active rp_blueprint_access)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rp_blueprint_id, department_id, name]
+              properties:
+                rp_blueprint_id:
+                  type: string
+                  format: uuid
+                  description: The Release Package Process Blueprint to instantiate.
+                department_id:
+                  type: string
+                  format: uuid
+                  description: Department in which this Release Package is created.
+                name:
+                  type: string
+                  maxLength: 500
+                description:
+                  type: string
+                  nullable: true
+      responses:
+        '201':
+          description: Release Package instantiated in Draft status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleasePackage'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /release-packages/{package_id}:
+    get:
+      tags: [ReleasePackages]
+      operationId: getReleasePackage
+      summary: Get Release Package details
+      parameters:
+        - $ref: '#/components/parameters/PackageId'
+      responses:
+        '200':
+          description: Release Package details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleasePackage'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /release-packages/{package_id}/execute:
+    post:
+      tags: [ReleasePackages]
+      operationId: triggerReleasePackageExecution
+      summary: Trigger a Release Package execution (OP-01)
+      description: |
+        Triggers a new execution of the Release Package, running its configured artifact workflows.
+        Creates a `release_package_execution` record and delegates artifact generation to the
+        configured AI Teammate. If the Release Package is in `Draft` status, it automatically
+        transitions to `In Progress` (OP-29 / RP-02).
+
+        Sensitivity classification for each artifact follows a 4-level priority cascade:
+        1. Explicit value in `artifact_configs[].sensitivity_classification`
+        2. `blueprint_step.default_sensitivity_classification`
+        3. `artifact_template.default_sensitivity_classification`
+        4. Platform default: `Internal`
+
+        **Operation Contract:** OP-01 (ALS-RP1-10005-SDD)
+        **FSM:** release_package_execution created; RP-02 triggered if RP in Draft
+        **Actor:** User or Department Lead (Initiator)
+      parameters:
+        - $ref: '#/components/parameters/PackageId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [artifact_configs]
+              properties:
+                artifact_configs:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [artifact_template_id, owner_user_ids]
+                    properties:
+                      artifact_template_id:
+                        type: string
+                        format: uuid
+                      sensitivity_classification:
+                        $ref: '#/components/schemas/SensitivityClassification'
+                        nullable: true
+                        description: >
+                          Optional. If omitted, resolved via cascade (workflow default →
+                          template default → platform default Internal).
+                      owner_user_ids:
+                        type: array
+                        items:
+                          type: string
+                          format: uuid
+                        minItems: 1
+      responses:
+        '201':
+          description: Release Package execution started; artifact generation in progress
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [execution_id, release_package]
+                properties:
+                  execution_id:
+                    type: string
+                    format: uuid
+                    description: The release_package_execution_id for this execution.
+                  release_package:
+                    $ref: '#/components/schemas/ReleasePackage'
+                    description: Updated RP (may now be In Progress if was Draft).
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /release-packages/{package_id}/complete:
+    post:
+      tags: [ReleasePackages]
+      operationId: markReleasePackageComplete
+      summary: Mark Release Package as Complete (OP-30)
+      description: |
+        Transitions the Release Package from `In Progress` to `Complete` (RP-03).
+        All pre-conditions must be satisfied before this call succeeds:
+        - All artifact workflow configurations (`blueprint_step` records) defined in the RP's template must have
+          at least one Artifact in `Approved` state within this RP.
+        - No Artifact in this RP may be in `In Review` or `Consistency Review` state.
+        - No `consistency_report_finding` within this RP may have `owner_decision IS NULL`.
+
+        **Operation Contract:** OP-30 (ALS-RP1-10005-SDD)
+        **FSM:** RP-03 (In Progress → Complete)
+        **REQ:** REQ-PERS-020 (ALS-RP1-00016-REQ)
+        **Actor:** Release Package Owner
+      parameters:
+        - $ref: '#/components/parameters/PackageId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Release Package marked Complete
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleasePackage'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /release-packages/{package_id}/archive:
+    post:
+      tags: [ReleasePackages]
+      operationId: archiveReleasePackage
+      summary: Archive a Release Package (OP-31)
+      description: |
+        Archives the Release Package. Three paths depending on current status:
+
+        - **RP-04** (`Complete → Archived`): Actor must be RP Owner. Normal end-of-life archival.
+        - **RP-05** (`In Progress → Archived`): Actor must be Department Lead (DL override).
+          `justification` is mandatory. Recorded as an elevated audit event.
+        - **RP-06** (`Draft → Archived`): Actor must be RP Owner. Only valid when the RP
+          has zero Artifacts. Used to abandon a RP before any work starts.
+
+        An `Archived` Release Package is immutable. Any mutation on an Archived RP returns 409.
+
+        **Operation Contract:** OP-31 (ALS-RP1-10005-SDD)
+        **FSM:** RP-04, RP-05, or RP-06 depending on current status
+        **Actor:** RP Owner (RP-04, RP-06) or Department Lead (RP-05)
+      parameters:
+        - $ref: '#/components/parameters/PackageId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                justification:
+                  type: string
+                  description: >
+                    Required when force-archiving an In Progress RP (RP-05).
+                    Recorded verbatim in elevated audit event.
+      responses:
+        '200':
+          description: Release Package archived
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleasePackage'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  # ── AI Polish Cycle ──────────────────────────────────────────────────────────
+
+  /artifacts/{artifact_id}/ai-polish-cycles:
+    post:
+      tags: [AIPolishCycle]
+      operationId: createAIPolishCycle
+      summary: Create a new AI polish cycle (OP-04)
+      description: |
+        Initiates a new AI Polish Cycle for a Draft artifact. Called by the system
+        when the Owner receives the Draft or requests another iteration.
+        **Operation Contract:** OP-04 (ALS-RP1-10005-SDD)
+        **REQ:** ALS-RP1-00015-REQ §7
+        **Tables:** `ai_polish_cycle` — ALS-RP1-00005-DATA v1.8.0
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      responses:
+        '201':
+          description: AI polish cycle created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIPolishCycle'
+
+  /artifacts/{artifact_id}/ai-polish-cycles/{cycle_id}/review-sheet:
+    post:
+      tags: [AIPolishCycle]
+      operationId: submitAIReviewSheet
+      summary: AI Teammate submits AI Review Sheet (OP-05)
+      description: |
+        AI Teammate submits quality improvement comments as an AI Review Sheet.
+        **Operation Contract:** OP-05 (ALS-RP1-10005-SDD)
+        **Tables:** `ai_review_sheet`, `ai_review_sheet_comment` — ALS-RP1-00005-DATA v1.8.0
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - name: cycle_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [comments]
+              properties:
+                comments:
+                  type: array
+                  items:
+                    type: object
+                    required: [comment_text]
+                    properties:
+                      location_reference:
+                        type: string
+                        nullable: true
+                      comment_text:
+                        type: string
+      responses:
+        '201':
+          description: AI Review Sheet submitted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIReviewSheet'
+
+  /artifacts/{artifact_id}/ai-polish-cycles/{cycle_id}/review-sheet/comments/{comment_id}/decision:
+    put:
+      tags: [AIPolishCycle]
+      operationId: recordAICommentDecision
+      summary: Owner records Accept/Reject for AI comment (OP-06)
+      description: |
+        Owner records a decision (Accepted or Rejected) for an individual AI
+        review sheet comment. A Rejected decision requires that a discussion
+        entry be opened first (see DT-07 — ALS-RP1-10004-SDD).
+        **Operation Contract:** OP-06 (ALS-RP1-10005-SDD)
+        **Table:** `ai_review_sheet_comment` — ALS-RP1-00005-DATA v1.8.0
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+        - name: cycle_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/CommentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  type: string
+                  enum: [Accepted, Rejected]
+      responses:
+        '200':
+          description: Decision recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIReviewSheetComment'
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # COMMON RESPONSES (referenced above)
+  # ─────────────────────────────────────────────────────────────────────────
+
+  responses:
+    Forbidden:
+      description: Insufficient privileges for this operation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: INSUFFICIENT_PRIVILEGES
+            message: Actor does not have the required role for this operation.
+
+    NotFound:
+      description: Resource not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: NOT_FOUND
+            message: The requested resource does not exist.
+
+    Conflict:
+      description: Operation not permitted in the current entity state.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: INVALID_LIFECYCLE_STATE
+            message: Artifact is not in a state that permits this operation.
+
+    UnprocessableEntity:
+      description: Input validation failure.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: REVIEWER_NOT_ELIGIBLE
+            message: One or more reviewers do not meet eligibility requirements.
+            details:
+              - field: reviewer_user_ids[1]
+                issue: Reviewer is not in the artifact allowed_users list.
